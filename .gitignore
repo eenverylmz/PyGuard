@@ -33,3 +33,5 @@ Thumbs.db
 
 
 *.vsix
+package-lock.json
+.directory
