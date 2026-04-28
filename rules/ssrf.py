@@ -27,20 +27,26 @@ _SUSPICIOUS_NAMES = {
 }
 
 def _arg_is_dynamic(arg: ast.expr) -> bool:
+    # Sabit string ise güvenli — flagleme
+    if isinstance(arg, ast.Constant):
+        return False
+
     if isinstance(arg, ast.Name):
-        return arg.id.lower() in _SUSPICIOUS_NAMES or any(
-            s in arg.id.lower() for s in _SUSPICIOUS_NAMES
-        )
+        return any(s in arg.id.lower() for s in _SUSPICIOUS_NAMES)
+
     if isinstance(arg, ast.JoinedStr):
         return True
+
     if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
         return True
+
     if isinstance(arg, ast.Subscript):
         return True
+
     if isinstance(arg, ast.Attribute):
         return any(s in arg.attr.lower() for s in _SUSPICIOUS_NAMES)
-    return False
 
+    return False
 
 def check(node, ctx=None):
     findings = []

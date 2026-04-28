@@ -14,11 +14,10 @@ _FILE_FUNCTIONS = {
 }
 
 def _arg_looks_like_user_input(arg: ast.expr) -> bool:
-    """
-    Argümanın kullanıcı girdisi olup olmadığını tahmin eder.
-    - Değişken ismi request, path, filename, user, input içeriyorsa şüpheli.
-    - f-string veya concatenation içeriyorsa şüpheli.
-    """
+    # Sabit string ise kesinlikle güvenli — flagleme
+    if isinstance(arg, ast.Constant):
+        return False
+
     suspicious_names = {
         "request", "path", "filename", "file", "name",
         "user_input", "input", "data", "param", "query",
@@ -26,9 +25,7 @@ def _arg_looks_like_user_input(arg: ast.expr) -> bool:
     }
 
     if isinstance(arg, ast.Name):
-        return arg.id.lower() in suspicious_names or any(
-            s in arg.id.lower() for s in suspicious_names
-        )
+        return any(s in arg.id.lower() for s in suspicious_names)
 
     if isinstance(arg, ast.JoinedStr):
         return True
@@ -37,15 +34,12 @@ def _arg_looks_like_user_input(arg: ast.expr) -> bool:
         return True
 
     if isinstance(arg, ast.Subscript):
-        # request.GET['path'] gibi
         return True
 
     if isinstance(arg, ast.Attribute):
-        # request.path gibi
         return any(s in arg.attr.lower() for s in suspicious_names)
 
     return False
-
 
 def check(node, ctx=None):
     findings = []
