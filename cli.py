@@ -3,6 +3,7 @@ import json
 import os
 from core.analyzer import analyze_code
 from ai.background_ai import generate_ai_reports
+from output.html_reporter import generate_html_report
 
 EXT_TO_LANG = {
     ".py": "python",
@@ -44,9 +45,10 @@ def print_json(findings):
     print(json.dumps(report, indent=2))
 
 def usage():
-    print("Usage: python3 cli.py <file_or_dir> [--json] [--ai]")
+    print("Usage: python3 cli.py <file_or_dir> [--json] [--html] [--ai]")
     print()
     print("  --json   Output results as JSON")
+    print("  --html   Generate HTML report")
     print("  --ai     Run AI explanation (requires GEMINI_API_KEY)")
     sys.exit(1)
 
@@ -70,8 +72,9 @@ def main():
     if target in ("-h", "--help"):
         usage()
 
-    json_mode   = "--json" in sys.argv
-    ai_enabled  = "--ai"   in sys.argv  # varsayılan KAPALI, --ai ile açılır
+    json_mode  = "--json" in sys.argv
+    html_mode  = "--html" in sys.argv
+    ai_enabled = "--ai"   in sys.argv
 
     files = collect_files(target)
     all_findings = []
@@ -93,11 +96,21 @@ def main():
     else:
         print_findings(all_findings)
 
+    ai_results = []
     if ai_enabled:
         if not all_findings:
             print("[AI] No findings to explain.")
         else:
+            from ai.client import explain_batch
+            ai_results = explain_batch(all_findings)
             generate_ai_reports(all_findings)
+
+    if html_mode:
+        if not all_findings:
+            print("[HTML] No findings to report.")
+        else:
+            path = generate_html_report(all_findings, ai_results=ai_results if ai_enabled else [])
+            print(f"✅ HTML report saved to {path}")
 
 if __name__ == "__main__":
     main()
