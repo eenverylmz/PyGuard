@@ -1,0 +1,16 @@
+.vscode/**
+venv/**
+node_modules/**
+src/**
+samples/**
+AI_FINDINGS_JSON/**
+AI_FINDINGS_TXT/**
+PyGuard/**
+**/__pycache__/**
+**/*.pyc
+.env
+.git/**
+*.map
+tsconfig.json
+.gitignore
+.directory

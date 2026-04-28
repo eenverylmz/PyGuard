@@ -23,42 +23,81 @@ def detect_language(filepath: str) -> str:
     return EXT_TO_LANG.get(ext, "generic")
 
 def print_findings(findings):
-    print("\n=== Static Analysis Results ===\n")
+    if not findings:
+        print("\n✅ No vulnerabilities found.\n")
+        return
+
+    print(f"\n=== PyGuard Static Analysis Results ===\n")
     for v in findings:
-        print(f"[{v.severity}] {v.name} (line {v.line})")
-        print(v.description)
+        cwe = getattr(v, "cwe", None)
+        cwe_str = f" [{cwe}]" if cwe else ""
+        print(f"[{v.severity.upper()}] {v.name}{cwe_str}")
+        print(f"  File : {getattr(v, 'file_path', '<memory>')}:{v.line}")
+        print(f"  Code : {v.code}")
+        print(f"  Info : {v.description}")
         print("-" * 50)
-    print("\nAI Explanation is waiting, please wait...\n")
+
+    print(f"\n{len(findings)} finding(s) detected.\n")
 
 def print_json(findings):
     report = [v.to_dict() for v in findings]
     print(json.dumps(report, indent=2))
 
+def usage():
+    print("Usage: python3 cli.py <file_or_dir> [--json] [--ai]")
+    print()
+    print("  --json   Output results as JSON")
+    print("  --ai     Run AI explanation (requires GEMINI_API_KEY)")
+    sys.exit(1)
+
+def collect_files(target: str) -> list[str]:
+    if os.path.isfile(target):
+        return [target]
+    if os.path.isdir(target):
+        result = []
+        for root, _, files in os.walk(target):
+            for fname in files:
+                result.append(os.path.join(root, fname))
+        return result
+    print(f"Error: '{target}' is not a file or directory.")
+    sys.exit(1)
+
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python3 cli.py <file> [--json] [--no-ai]")
-        sys.exit(1)
+        usage()
 
-    filepath = sys.argv[1]
-    json_mode = "--json" in sys.argv
-    ai_enabled = "--no-ai" not in sys.argv
+    target = sys.argv[1]
+    if target in ("-h", "--help"):
+        usage()
 
-    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-        code = f.read()
+    json_mode   = "--json" in sys.argv
+    ai_enabled  = "--ai"   in sys.argv  # varsayılan KAPALI, --ai ile açılır
 
-    language = detect_language(filepath)
+    files = collect_files(target)
+    all_findings = []
 
-    # Static analysis
-    findings = analyze_code(code, file_path=filepath, language=language)
+    for filepath in files:
+        language = detect_language(filepath)
+        try:
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                code = f.read()
+        except Exception as e:
+            print(f"[WARN] Could not read {filepath}: {e}")
+            continue
+
+        findings = analyze_code(code, file_path=filepath, language=language)
+        all_findings.extend(findings)
 
     if json_mode:
-        print_json(findings)
+        print_json(all_findings)
     else:
-        print_findings(findings)
+        print_findings(all_findings)
 
-    # AI reports (sonradan)
     if ai_enabled:
-        generate_ai_reports(findings)
+        if not all_findings:
+            print("[AI] No findings to explain.")
+        else:
+            generate_ai_reports(all_findings)
 
 if __name__ == "__main__":
     main()

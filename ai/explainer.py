@@ -1,45 +1,16 @@
-
-import os
-from google import genai
-from dotenv import load_dotenv
-from google.genai import errors
-load_dotenv()
-AI_CALL_DELAY= 3.5
-MAX_RETRIES= 2
-client = genai.Client(
-    api_key=os.environ.get("GEMINI_API_KEY")
-)
-
-def explain_vulnerability(vuln):
-    prompt = f"""
-You are a security expert.
-
-Analyze the following Python security issue:
-
-Rule: {vuln.name}
-Severity: {vuln.severity}
-Description: {vuln.description}
-
-Code:
-{vuln.code}
-
-Explain:
-1. Why this is a security risk
-2. How it can be fixed safely
-Return a short, clear explanation.
+"""
+PyGuard AI Explainer
+--------------------
+Geriye dönük uyumluluk için korunmuştur.
+Tüm AI çağrıları ai/client.py üzerinden yapılır.
 """
 
-    try:
-        response = client.models.generate_content(
-            model="models/gemini-2.5-flash-lite",
-            contents=prompt
-        )
+from ai.client import explain_single
 
-        if response and response.text:
-            return response.text.strip()
-        return "AI response could not be generated."
 
-    except errors.ClientError as e:
-        return f"⚠️ API Error: {str(e)}"
-    except Exception:
-        return "⚠️ AI explanation unavailable."
+def explain_vulnerability(vuln) -> str:
+    """
+    Tek bir Vulnerability nesnesi için AI açıklaması üretir.
+    Döner: string (açıklama veya hata mesajı)
+    """
+    return explain_single(vuln)

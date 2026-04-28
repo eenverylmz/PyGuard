@@ -1,18 +1,92 @@
 {
   "name": "pyguard",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "displayName": "PyGuard",
+  "description": "AST-based security vulnerability scanner for Python and other languages",
+  "version": "0.3.0",
+  "engines": {
+    "vscode": "^1.80.0"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "publisher": "eenverylmz",
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "pyguard.analyze",
+        "title": "PyGuard: Analyze Current File",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "pyguard.setApiKey",
+        "title": "PyGuard: Set Gemini API Key"
+      },
+      {
+        "command": "pyguard.clearApiKey",
+        "title": "PyGuard: Clear Gemini API Key"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pyguard-container",
+          "title": "PyGuard",
+          "icon": "assets/shield.svg"
+        }
+      ]
+    },
+    "views": {
+      "pyguard-container": [
+        {
+          "type": "webview",
+          "id": "pyguard.sidebar",
+          "name": "Security Findings"
+        }
+      ]
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "pyguard.analyze",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PyGuard",
+      "properties": {
+        "pyguard.analyzeOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically analyze files on save."
+        },
+        "pyguard.pythonPath": {
+          "type": "string",
+          "default": "python3",
+          "description": "Path to the Python interpreter used to run PyGuard."
+        },
+        "pyguard.aiEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable AI-powered explanations via Gemini."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p tsconfig.json",
+    "watch": "tsc -watch -p tsconfig.json",
+    "vscode:prepublish": "npm run compile"
+  },
   "devDependencies": {
-    "@types/node": "^25.3.0",
-    "@types/vscode": "^1.109.0",
-    "typescript": "^5.9.3"
-  }
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.80.0",
+    "typescript": "^5.3.0"
+  },
+  "icon": "assets/icon.png"
 }
