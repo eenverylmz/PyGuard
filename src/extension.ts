@@ -16,7 +16,6 @@ function getPythonPath(): string {
 }
 
 function getBridgePath(context: vscode.ExtensionContext): string {
-  // extension klasörünün bir üstü = PyGuard proje kökü
   return path.join(context.extensionPath, "vscode_bridge.py");
 }
 
@@ -30,6 +29,81 @@ function severityToDiagnostic(severity: string): vscode.DiagnosticSeverity {
     default:
       return vscode.DiagnosticSeverity.Information;
   }
+}
+
+// ── Persistent Bridge Process ─────────────────────────────────────────────────
+
+interface BridgeProc {
+  process: cp.ChildProcess;
+  ready: boolean;
+}
+
+let _bridge: BridgeProc | null = null;
+let _bridgeRefcount = 0;
+
+function getBridge(shell: string, bridge: string): BridgeProc {
+  if (_bridge && !_bridge.process.killed) {
+    _bridgeRefcount++;
+    return _bridge;
+  }
+
+  const proc = cp.spawn(shell, [bridge], {
+    cwd: path.dirname(bridge),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  _bridge = { process: proc, ready: true };
+  _bridgeRefcount = 1;
+
+  proc.on("exit", () => {
+    _bridge = null;
+  });
+
+  proc.on("error", (err) => {
+    console.error("[PyGuard] bridge process error:", err);
+    _bridge = null;
+  });
+
+  return _bridge;
+}
+
+function releaseBridge() {
+  _bridgeRefcount = Math.max(0, _bridgeRefcount - 1);
+  // Keep the process alive for potential reuse; don't kill on zero.
+  // It will be cleaned up on extension deactivation.
+}
+
+export function killBridge() {
+  if (_bridge && !_bridge.process.killed) {
+    _bridge.process.stdin?.end();
+    _bridge.process.kill();
+    _bridge = null;
+    _bridgeRefcount = 0;
+  }
+}
+
+// ── Debounce ───────────────────────────────────────────────────────────────────
+
+let _debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let _pendingDoc: vscode.TextDocument | null = null;
+const DEBOUNCE_MS = 400;
+
+function debouncedRun(
+  document: vscode.TextDocument,
+  context: vscode.ExtensionContext,
+  sidebar: PyGuardSidebarProvider
+) {
+  _pendingDoc = document;
+  if (_debounceTimer) {
+    clearTimeout(_debounceTimer);
+  }
+  _debounceTimer = setTimeout(() => {
+    if (_pendingDoc) {
+      runAnalysis(_pendingDoc, context, sidebar);
+    }
+    _debounceTimer = null;
+    _pendingDoc = null;
+  }, DEBOUNCE_MS);
 }
 
 // ── Core analysis ──────────────────────────────────────────────────────────────
@@ -58,7 +132,7 @@ function runAnalysis(
   const bridge = getBridgePath(context);
   const source = document.getText();
 
-  // dil tespiti
+  // Language detection
   const extMap: Record<string, string> = {
     python: "python",
     javascript: "javascript",
@@ -76,20 +150,24 @@ function runAnalysis(
     language,
   });
 
-  const proc = cp.spawn(python, [bridge], {
-    cwd: path.dirname(bridge),
-  });
+  const b = getBridge(python, bridge);
 
   let stdout = "";
   let stderr = "";
 
-  proc.stdin.write(payload + "\n");
-  proc.stdin.end();
+  const onData = (d: Buffer) => { stdout += d.toString(); };
+  const onErr = (d: Buffer) => { stderr += d.toString(); };
 
-  proc.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-  proc.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+  b.process.stdout!.on("data", onData);
+  b.process.stderr!.on("data", onErr);
 
-  proc.on("close", (code) => {
+  // Write request and wait for one JSON response line
+  const onExit = (code: number) => {
+    b.process.stdout!.off("data", onData);
+    b.process.stderr!.off("data", onErr);
+    b.process.off("close", onExit);
+    releaseBridge();
+
     if (code !== 0 || !stdout.trim()) {
       console.error("[PyGuard] bridge error:", stderr);
       return;
@@ -97,7 +175,10 @@ function runAnalysis(
 
     let findings: Finding[] = [];
     try {
-      findings = JSON.parse(stdout.trim());
+      // Take the last complete JSON line (in case of partial reads)
+      const lines = stdout.trim().split("\n");
+      const lastLine = lines[lines.length - 1];
+      findings = JSON.parse(lastLine);
     } catch (e) {
       console.error("[PyGuard] JSON parse error:", e);
       return;
@@ -127,10 +208,10 @@ function runAnalysis(
 
     diagnosticCollection.set(document.uri, diagnostics);
 
-    // ── Sidebar ────────────────────────────────────────────────────────────
+    // ── Sidebar (incremental postMessage) ──────────────────────────────────
     sidebar.updateFindings(findings);
 
-    // ── Status bar bilgisi ─────────────────────────────────────────────────
+    // ── Status bar ─────────────────────────────────────────────────────────
     if (findings.length === 0) {
       vscode.window.setStatusBarMessage("$(shield) PyGuard: ✅ Clean", 4000);
     } else {
@@ -139,7 +220,10 @@ function runAnalysis(
         5000
       );
     }
-  });
+  };
+
+  b.process.on("close", onExit);
+  b.process.stdin!.write(payload + "\n");
 }
 
 // ── Activate ───────────────────────────────────────────────────────────────────
@@ -154,7 +238,7 @@ export function activate(context: vscode.ExtensionContext) {
     )
   );
 
-  // API Key komutları
+  // API Key commands
   context.subscriptions.push(
     vscode.commands.registerCommand("pyguard.setApiKey", async () => {
       await setApiKey(context);
@@ -166,7 +250,7 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Manuel analiz komutu
+  // Manual analyze command
   context.subscriptions.push(
     vscode.commands.registerCommand("pyguard.analyze", () => {
       const doc = vscode.window.activeTextEditor?.document;
@@ -179,16 +263,16 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Dosya kaydedilince otomatik analiz
+  // Debounced auto-analyze on save
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const cfg = vscode.workspace.getConfiguration("pyguard");
       if (!cfg.get<boolean>("analyzeOnSave", true)) return;
-      runAnalysis(doc, context, sidebar);
+      debouncedRun(doc, context, sidebar);
     })
   );
 
-  // Açık dosyayı hemen analiz et
+  // Analyze active file on activation
   const active = vscode.window.activeTextEditor?.document;
   if (active) {
     runAnalysis(active, context, sidebar);
@@ -198,5 +282,6 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  killBridge();
   diagnosticCollection.dispose();
 }

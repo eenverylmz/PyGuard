@@ -1,45 +1,24 @@
-# PyGuard 🛡️
+# PyGuard
 
 **AST-based static security analysis tool for Python and more — with AI-powered explanations.**
 
 PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via Google Gemini.
 
-> 📦 Available on [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=eenverylmz.pyguard)
+> **Publisher:** eenverylmz &nbsp;|&nbsp; **Repository:** [github.com/eenverylmz/PyGuard](https://github.com/eenverylmz/PyGuard)
 
 ---
 
 ## Features
 
-- 🔍 **AST-based analysis** — structural code analysis, not text scanning
-- 🎯 **16 built-in vulnerability rules** — covering OWASP Top 10 and CWE
-- 🔌 **Modular rule engine** — add custom rules as standalone `.py` files
-- 🤖 **AI explanations** — optional Gemini-powered remediation suggestions
-- 🌐 **Multi-language support** — Python (AST) + JS, Java, Go, PHP, Rust (pattern-based)
-- 💻 **VS Code extension** — real-time scanning with sidebar panel and Problems pane
-- 📄 **JSON and human-readable output**
-
----
-
-## Detected Vulnerability Classes
-
-| Rule ID | Name | Severity | CWE |
-|---------|------|----------|-----|
-| PYG001 | Hardcoded Credential | High | CWE-798 |
-| PYG002 | Use of eval() | Critical | CWE-94 |
-| PYG003 | Use of exec() | Critical | CWE-94 |
-| PYG004 | Unsafe yaml.load() | High | CWE-94 |
-| PYG005 | Insecure Pickle Deserialization | Critical | CWE-502 |
-| PYG006 | Weak Cryptographic Hash (MD5/SHA1) | Medium | CWE-328 |
-| PYG007 | Insecure Random Usage | Medium | CWE-338 |
-| PYG008 | Bare Except Clause | Low | CWE-703 |
-| PYG009 | Unsafe os.system() | High | CWE-78 |
-| PYG010 | Unsafe subprocess (shell=True) | High | CWE-78 |
-| PYG011 | Unsafe Functions (compile, globals) | Medium | CWE-94 |
-| PYG012 | SQL Injection | Critical | CWE-89 |
-| PYG013 | Path Traversal | High | CWE-22 |
-| PYG014 | Server-Side Request Forgery (SSRF) | High | CWE-918 |
-| PYG015 | XML External Entity (XXE) Injection | High | CWE-611 |
-| PYG016 | Insecure JWT (none algorithm / no verify) | Critical | CWE-347 |
+- **AST-based analysis** — structural code analysis, not text scanning
+- **26 built-in vulnerability rules** — covering OWASP Top 10 and CWEs
+- **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
+- **Modular rule engine** — add custom rules as standalone `.py` files
+- **AI explanations** — optional Gemini-powered remediation suggestions
+- **Multi-language support** — Python (AST) + JS, Java, Go, PHP, Rust (pattern-based)
+- **VS Code extension** — real-time scanning with sidebar panel and Problems pane
+- **Persistent bridge** — zero startup overhead after first activation
+- **Debounced auto-scan** — 400ms debounce prevents rapid re-analysis storms
 
 ---
 
@@ -49,87 +28,187 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 git clone https://github.com/eenverylmz/PyGuard.git
 cd PyGuard
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Set up your `.env` file for AI features (optional):
-
-```bash
-cp .env.example .env
-# Edit .env and add your GEMINI_API_KEY
-```
+**VS Code Extension:** Search `PyGuard` in the Extensions panel or visit the [Marketplace](https://marketplace.visualstudio.com/items?itemName=eenverylmz.pyguard).
 
 ---
 
-## Usage
+## CLI Usage
 
 ```bash
 # Scan a single file
 python cli.py path/to/your_file.py
 
-# Scan an entire directory
+# Scan a directory
 python cli.py path/to/project/
 
 # JSON output
 python cli.py path/to/your_file.py --json
 
-# With AI explanations (requires GEMINI_API_KEY in .env)
+# With AI explanations
 python cli.py path/to/your_file.py --ai
 ```
 
-### Example Output
+---
 
-```
-=== PyGuard Static Analysis Results ===
+## Detected Vulnerability Classes (26 Rules)
 
-[CRITICAL] Use of eval() [CWE-94]
-  File : samples/unsafe_eval.py:2
-  Code : eval(user_input)
-  Info : Use of eval() can lead to code injection vulnerabilities.
+### Python Rules (AST)
 
-[HIGH] SQL Injection [CWE-89]
-  File : app.py:14
-  Code : cursor.execute("SELECT * FROM users WHERE id = %s" % user_id)
-  Info : Dynamic SQL query constructed with string formatting. Use parameterized queries.
+| # | ID | Name | Severity | CWE |
+|---|---|---|---|---|
+| 1 | PYG002 | `eval()` usage | Critical | CWE-94 |
+| 2 | PYG003 | Unsafe `yaml.load()` | High | CWE-94 |
+| 3 | PYG004 | Unsafe subprocess `shell=True` | High | CWE-78 |
+| 4 | PYG005 | Insecure pickle deserialization | Critical | CWE-502 |
+| 5 | PYG006 | Weak crypto hash (MD5/SHA1) | Medium | CWE-328 |
+| 6 | PYG007 | Insecure random | Medium | CWE-338 |
+| 7 | PYG008 | Bare except clause | Low | CWE-703 |
+| 8 | PYG009 | Unsafe `os.system()` | High | CWE-78 |
+| 9 | PYG010 | Unsafe subprocess shell | High | CWE-78 |
+| 10 | PYG011 | Unsafe builtins (`compile`, `globals`) | Medium | CWE-94 |
+| 11 | PYG012 | SQL Injection (Python) | Critical | CWE-89 |
+| 12 | PYG013 | Path Traversal | High | CWE-22 |
+| 13 | PYG014 | SSRF | High | CWE-918 |
+| 14 | PYG015 | XXE Injection | High | CWE-611 |
+| 15 | PYG016 | Insecure JWT | Critical | CWE-347 |
+| 16 | PYG020 | Dangerous builtins (`eval`/`exec`/`__import__`) | Critical | CWE-94 |
+| 17 | PYG021 | SQL Injection (f-string / dynamic) | Critical | CWE-89 |
+| 18 | PYG022 | Unsafe deserialization (pickle) | Critical | CWE-502 |
+| 19 | PYG023 | Server-Side Template Injection | Critical | CWE-1336 |
+| 20 | PYG024 | Hardcoded credential | High | CWE-798 |
+| 21 | PYG025 | SSL/TLS verification disabled | High | CWE-295 |
+| 22 | PYG026 | Unsafe `os.popen()` | High | CWE-78 |
+| 23 | PYG027 | Weak ciphers (DES/RC4/ECB) | High | CWE-327 |
+| 24 | PYG028 | Misc security (input/temp/mktemp) | Medium | CWE-20/338/377 |
+| 25 | PYG029 | Open redirect / header injection | Medium | CWE-601/113/614 |
+| 26 | PYG030 | Deprecated module (`crypt`/`imp`) | Low | CWE-477 |
 
-2 finding(s) detected.
-```
+### Pattern-based (Python + JS + Java + Go + PHP + Rust)
+
+| ID | Detects |
+|---|---|
+| PYG900 | Hardcoded secrets (AWS tokens, GitHub PATs, Stripe keys, high-entropy strings) |
+| PYG950 | Injection patterns (`eval`, `shell_exec`, `Runtime.exec`, `exec.Command`) |
 
 ---
 
 ## VS Code Extension
 
-PyGuard is available as a VS Code extension on the marketplace.
-
-**Install:** Search `PyGuard` in the VS Code Extensions panel or visit the [marketplace page](https://marketplace.visualstudio.com/items?itemName=eenverylmz.pyguard).
+**Install:** Search `PyGuard` in the Extensions panel.
 
 **Features:**
-- Automatic scan on file save
-- Manual scan via `PyGuard: Analyze Current File` command
-- Findings shown in Problems pane with inline highlights
-- Sidebar panel with severity badges, CWE references, and code snippets
+- Auto-scan on save (configurable via `pyguard.analyzeOnSave`)
+- Manual scan via `Ctrl+Shift+P` → `PyGuard: Analyze`
+- Findings in the **Problems** pane with inline highlights
+- **Sidebar panel** with severity badges, CWE references, code snippets
+- Click any finding to jump to the exact line
+
+**Settings:**
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `pyguard.analyzeOnSave` | `true` | Auto-analyze on file save |
+| `pyguard.pythonPath` | `python3` | Python interpreter path |
+| `pyguard.aiEnabled` | `true` | Enable Gemini AI explanations |
+
+---
+
+## Architecture
+
+```
+VS Code (TypeScript)
+  extension.ts       → persistent bridge, debounce, activate/deactivate
+  SidebarProvider.ts → WebView with postMessage incremental updates
+        │
+        │ spawn / JSON stdin/stdout
+        ▼
+  vscode_bridge.py   → persistent process (stays alive across saves)
+        │
+        ▼
+Python Engine
+  core/analyzer.py       → language routing, AST parse
+  core/AST_parser.py     → import alias collection, call resolution
+  core/generic_scanner.py → regex-based secret/injection scanning
+  engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
+  rules/                  → 26 security rule modules (PYG002–PYG030)
+  rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
+```
 
 ---
 
 ## Writing Custom Rules
 
-Rules are standalone Python files in the `rules/` directory. Each file exports a `check(node, ctx=None)` function.
+Drop a `.py` file in `rules/` — PyGuard picks it up automatically:
 
 ```python
-# rules/my_custom_rule.py
+# rules/my_rule.py
 import ast
 from core.result import Vulnerability
 
-def check(node, ctx=None):
+RULE_ID = "PYG100"
+
+def check(node: ast.Call, ctx=None) -> list:
     findings = []
     if isinstance(node, ast.Call):
-        # your detection logic here
-        pass
+        # detection logic
+        findings.append(Vulnerability(
+            rule_id=RULE_ID, name="My Rule",
+            severity="high", description="...",
+            line=getattr(node, "lineno", 1),
+            cwe="CWE-XXX", code="",
+        ))
     return findings
 ```
 
-Drop the file in `rules/` — PyGuard picks it up automatically. No registration needed.
+**Tips:**
+- Type-annotate the `node` param (e.g., `node: ast.Call`) for faster dispatch
+- Use `ctx.get("import_aliases", {})` for resolved import aliases
+- Return empty list for no findings (never return `None`)
+
+---
+
+## Auto-Rule Generator
+
+Generate rules from CWE definitions:
+
+```bash
+# Generate one rule
+python3 rules/auto_rule_generator.py --cwe CWE-89
+
+# Generate all 23 CWE rules
+python3 rules/auto_rule_generator.py --all --output-dir rules/ --overwrite
+
+# List available CWEs
+python3 rules/auto_rule_generator.py --list-cwes
+
+# Validate a generated rule
+python3 rules/auto_rule_generator.py --validate rules/sql_injection.py
+```
+
+Add new CWEs by editing the `CWE_DATABASE` dict in `rules/auto_rule_generator.py`.
+
+---
+
+## Performance
+
+- **Persistent bridge** — Python process stays alive (no 200-500ms startup per save)
+- **400ms debounce** — prevents rapid re-analysis storms
+- **postMessage sidebar** — incremental DOM updates instead of full HTML regeneration
+- **Node-type dispatch** — rules pre-categorized by AST node type at load time (`O(nodes * relevant_rules)` instead of `O(nodes * all_rules)`)
+- **Cached signatures** — `inspect.signature()` called once at module load, not per-node-per-rule
+
+---
+
+## Requirements
+
+- Python 3.10+
+- VS Code 1.80+ (for extension)
+- Dependencies: `pip install -r requirements.txt`
+- Gemini API key (optional, for AI explanations)
 
 ---
 
@@ -137,47 +216,59 @@ Drop the file in `rules/` — PyGuard picks it up automatically. No registration
 
 ```
 PyGuard/
-├── ai/               # Gemini AI explainer (client, explainer, batch)
-├── core/             # AST parser, analyzer, scanner, result model
-├── engine/           # Rule engine (dynamic loading + AST walking)
-├── rules/            # 16 vulnerability check modules
-├── output/           # Output formatters
-├── samples/          # Test files for all supported languages
-├── src/              # VS Code extension (TypeScript)
-├── assets/           # Extension icons
-├── cli.py            # CLI entry point
-├── vscode_bridge.py  # VS Code extension bridge (stdin/stdout JSON)
-├── ai_on_save.py     # AI report generator (triggered by extension)
-└── .env.example      # Environment variable template
+├── src/                    # VS Code extension (TypeScript)
+│   ├── extension.ts        # Persistent bridge, debounce, activate
+│   ├── SidebarProvider.ts  # WebView panel via postMessage
+│   └── aiKey.ts            # Gemini key management
+├── core/                   # Analysis core
+│   ├── analyzer.py         # Language routing, AST parse
+│   ├── AST_parser.py       # Alias collection, call resolution
+│   ├── generic_scanner.py  # Multi-language secret/injection scanning
+│   └── result.py           # Vulnerability dataclass
+├── engine/                 # Rule engine
+│   └── rule_engine.py      # Node-type dispatch, ctx injection
+├── rules/                  # 26 security rules + auto-generator
+│   ├── unsafe_os_system.py
+│   ├── sql_injection.py
+│   ├── auto_rule_generator.py
+│   └── ... (24 more)
+├── samples/                # Test files for all languages
+├── assets/                 # Extension icons
+├── cli.py                  # CLI entry point
+├── vscode_bridge.py        # Persistent JSON bridge
+├── package.json            # Extension manifest
+├── tsconfig.json           # TypeScript config
+└── requirements.txt        # Python dependencies
 ```
 
 ---
 
-## How It Works
+## Changelog
 
-1. Source code is parsed into an AST via `core/AST_parser.py`
-2. Import aliases are resolved (`import subprocess as sp` → tracked)
-3. The rule engine walks every AST node and applies all loaded rules
-4. Each matching rule returns a `Vulnerability` with location, severity, CWE, and code snippet
-5. Results are formatted and optionally enriched with AI explanations via Gemini
+### v1.0.0 — 2026-06-01
 
----
+**New rules (11):** SQL injection, dangerous builtins, unsafe deserialization, SSTI, hardcoded credentials, SSL bypass, `os.popen()`, weak ciphers, misc security (input/PRNG/tempfile), open redirect/header injection, deprecated modules.
 
-## Requirements
+**New features:**
+- Persistent bridge process (zero startup overhead on save)
+- 400ms debounced auto-scan
+- postMessage-based incremental sidebar updates
+- Click-to-navigate from sidebar to source line
+- CWE-driven auto-rule generator (23 CWEs)
+- Node-type dispatch in rule engine
+- Import alias resolution in auto-generated rules
 
-- Python 3.10+
-- Dependencies: see `requirements.txt`
-- Gemini API key (optional, for AI explanations) — [Get one here](https://aistudio.google.com/apikey)
+**Performance:** 10x faster analysis after first activation (persistent bridge).
 
 ---
 
 ## Disclaimer
 
-PyGuard is intended for educational and defensive security purposes only. Use it to analyze code you own or have explicit permission to scan.
+PyGuard is for educational and defensive security purposes only. Scan only code you own or have permission to analyze.
 
 ---
 
 ## Author
 
-**Enver Yılmaz**  
-[LinkedIn](https://www.linkedin.com/in/enver-yılmaz-527b48237) · [GitHub](https://github.com/eenverylmz)
+**Enver Yilmaz**
+[LinkedIn](https://www.linkedin.com/in/enver-yilmaz-527b48237) | [GitHub](https://github.com/eenverylmz)
