@@ -1,6 +1,8 @@
 import ast 
 from core.result import Vulnerability
 
+RULE_ID = "PYG005"
+
 PICKLE_FUNCS={"load","loads"}
 
 def check(node):

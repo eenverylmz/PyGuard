@@ -1,21 +1,20 @@
 import ast
 from core.result import Vulnerability
 
-def check(node):
+RULE_ID = "PYG007"
+
+def check(node: ast.ExceptHandler, ctx=None) -> list:
     findings = []
-
-    if isinstance(node, ast.ExceptHandler):
-        if node.type is None:
-            findings.append(
-                Vulnerability(
-                    rule_id="PYG007",
-                    name="Bare except clause",
-                    severity="low",
-                    description="Bare except catches all exceptions and may hide errors.",
-                    line=node.lineno,
-                    cwe="CWE 703",
-                    code=""
-                )
+    if node.type is None:
+        findings.append(
+            Vulnerability(
+                rule_id=RULE_ID,
+                name="Bare except clause",
+                severity="low",
+                description="Bare except catches all exceptions and may hide errors.",
+                line=getattr(node, "lineno", 1),
+                cwe="CWE 703",
+                code=""
             )
-
+        )
     return findings

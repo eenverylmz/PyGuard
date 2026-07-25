@@ -1,6 +1,8 @@
 import ast
 from core.result import Vulnerability
 
+RULE_ID = "PYG003"
+
 SAFE_LOADERS = {"SafeLoader", "CSafeLoader"}
 UNSAFE_LOADERS = {"Loader", "FullLoader", "UnsafeLoader"}
 

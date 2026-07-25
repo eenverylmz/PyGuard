@@ -1,6 +1,8 @@
 import ast
 from core.result import Vulnerability
 
+RULE_ID = "PYG006"
+
 def check(node):
     findings = []
 

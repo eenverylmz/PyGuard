@@ -36,6 +36,7 @@ def main():
             sys.stdout.flush()
             continue
 
+        req_tag = req.get("_tag")
         source = req.get("source", "")
         file_path = req.get("file_path", "<memory>")
         language = req.get("language", "python")
@@ -48,6 +49,10 @@ def main():
                     "severity": "medium", "description": str(e),
                     "line": 1, "code": "", "file_path": file_path,
                     "language": language}]
+
+        # Echo back the tag so the caller can match response to request
+        if req_tag:
+            out = {"_tag": req_tag, "findings": out}
 
         sys.stdout.write(json.dumps(out) + "\n")
         sys.stdout.flush()

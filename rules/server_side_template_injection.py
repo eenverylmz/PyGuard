@@ -23,9 +23,8 @@ _SUSPICIOUS_NAMES = {"input", "data", "user_input", "request", "query", "param",
 def _is_dynamic(arg: ast.expr) -> bool:
     if isinstance(arg, ast.Constant):
         return False
-    if isinstance(ast.Name):
-        if isinstance(arg, ast.Name):
-            return any(s in arg.id.lower() for s in _SUSPICIOUS_NAMES)
+    if isinstance(arg, ast.Name):
+        return any(s in arg.id.lower() for s in _SUSPICIOUS_NAMES)
     if isinstance(arg, (ast.JoinedStr, ast.BinOp, ast.Call, ast.Subscript)):
         return True
     return False
@@ -34,7 +33,7 @@ def check(node: ast.Call, ctx=None) -> list:
     findings = []
 
     if isinstance(node.func, ast.Attribute):
-        if node.func.attr == "render" and isinstance(node.func.value, ast.Name):
+        if node.func.attr == "render":
             findings.append(Vulnerability(
                 rule_id=RULE_ID,
                 name="Server-Side Template Injection",

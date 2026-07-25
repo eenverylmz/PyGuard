@@ -56,6 +56,19 @@ INJECTION_PATTERNS_RAW = {
     "rust": [
         r"\bCommand::new\s*\(",
     ],
+    "c": [
+        r"\bsystem\s*\(",
+        r"\bpopen\s*\(",
+        r"\bexecl\w*\s*\(",
+        r"\bexecv\w*\s*\(",
+        r"\bwordexp\s*\(",
+    ],
+    "cpp": [
+        r"\bsystem\s*\(",
+        r"\bpopen\s*\(",
+        r"\bexecl\w*\s*\(",
+        r"\bexecv\w*\s*\(",
+    ],
 }
 
 INJECTION_PATTERNS = {

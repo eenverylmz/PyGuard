@@ -2,7 +2,12 @@ import sys
 import json
 import os
 from core.analyzer import analyze_code
-from ai.background_ai import generate_ai_reports
+try:
+    from ai.background_ai import generate_ai_reports
+    _HAS_AI_REPORTS = True
+except Exception as e:
+    _HAS_AI_REPORTS = False
+    _AI_IMPORT_ERROR = str(e)
 from output.html_reporter import generate_html_report
 
 EXT_TO_LANG = {
