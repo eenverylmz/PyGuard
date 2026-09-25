@@ -54,8 +54,9 @@ def _walk_all_nodes(node):
 
 
 def _find_uses_after(root, source_bytes: bytes, var_name: str, free_line: int, language: str) -> list:
-    """Find dangerous uses of var_name after free_line."""
+    """Find dangerous uses of var_name after free_line. Report only first occurrence per variable."""
     results = []
+    seen_uses = set()  # Track unique (line, code) combinations
     for n in _walk_all_nodes(root):
         line = n.start_point[0] + 1
         if line <= free_line:
@@ -74,21 +75,24 @@ def _find_uses_after(root, source_bytes: bytes, var_name: str, free_line: int, l
             f"{var_name}.", f"({var_name}", f"{var_name})",
         ]
         if any(p in text for p in dangerous):
-            results.append(Vulnerability(
-                rule_id=RULE_ID,
-                name=f"Potential use-after-free: '{var_name}'",
-                severity="critical",
-                description=(
-                    f"Variable '{var_name}' used after being freed at line {free_line}. "
-                    "Set pointer to NULL after free and check before use."
-                ),
-                line=line,
-                code=text.strip(),
-                cwe=CWE,
-                language=language,
-                confidence=0.7,
-                file_path="",
-            ))
+            use_key = (line, text.strip())
+            if use_key not in seen_uses:
+                seen_uses.add(use_key)
+                results.append(Vulnerability(
+                    rule_id=RULE_ID,
+                    name=f"Potential use-after-free: '{var_name}'",
+                    severity="critical",
+                    description=(
+                        f"Variable '{var_name}' used after being freed at line {free_line}. "
+                        "Set pointer to NULL after free and check before use."
+                    ),
+                    line=line,
+                    code=text.strip(),
+                    cwe=CWE,
+                    language=language,
+                    confidence=0.7,
+                    file_path="",
+                ))
     return results
 
 

@@ -132,6 +132,7 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
                         end_line=i,
                         end_col=m.end(),
                         confidence=0.9,
+                        cwe="CWE-798",
                     )
                 )
             break
@@ -173,6 +174,7 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
                     end_line=i,
                     end_col=end,
                     confidence=conf,
+                    cwe="CWE-798",
                 )
             )
 

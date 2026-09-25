@@ -2,7 +2,7 @@
 
 **AST-based static security analysis tool for Python and more — with AI-powered explanations.**
 
-PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via Google Gemini.
+PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via Google Gemini or local Ollama.
 
 > **Publisher:** eenverylmz &nbsp;|&nbsp; **Repository:** [github.com/eenverylmz/PyGuard](https://github.com/eenverylmz/PyGuard)
 
@@ -14,7 +14,7 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 - **26 built-in vulnerability rules** — covering OWASP Top 10 and CWEs
 - **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
 - **Modular rule engine** — add custom rules as standalone `.py` files
-- **AI explanations** — optional Gemini-powered remediation suggestions
+- **AI explanations** — Gemini (cloud) or Ollama (local) powered remediation suggestions
 - **Multi-language support** — Python (AST) + JS, Java, Go, PHP, Rust (pattern-based)
 - **VS Code extension** — real-time scanning with sidebar panel and Problems pane
 - **Persistent bridge** — zero startup overhead after first activation
@@ -48,9 +48,48 @@ python cli.py path/to/project/
 # JSON output
 python cli.py path/to/your_file.py --json
 
-# With AI explanations
+# With AI explanations (uses provider from PYGUARD_AI_PROVIDER env var)
 python cli.py path/to/your_file.py --ai
+
+# Force Ollama
+PYGUARD_AI_PROVIDER=ollama python cli.py path/to/your_file.py --ai
+
+# Force Gemini
+PYGUARD_AI_PROVIDER=gemini python cli.py path/to/your_file.py --ai
 ```
+
+---
+
+## AI Backend
+
+PyGuard supports two AI backends for vulnerability explanations:
+
+### Ollama (Local — Default)
+
+No API key needed. Runs entirely on your machine.
+
+1. Install Ollama: https://ollama.com
+2. Pull a model: `ollama pull llama3.2`
+3. Start Ollama: `ollama serve`
+4. Set in VS Code: `pyguard.aiProvider` → `ollama`
+
+Environment variables:
+- `PYGUARD_AI_PROVIDER=ollama`
+- `PYGUARD_OLLAMA_MODEL=llama3.2` (default)
+- `PYGUARD_OLLAMA_URL=http://localhost:11434` (default)
+
+### Gemini (Cloud)
+
+Requires a Google AI Studio API key.
+
+1. Get a key from https://aistudio.google.com/apikey
+2. Set in VS Code: `pyguard.aiProvider` → `gemini`
+3. Run `PyGuard: Set Gemini API Key` from the command palette
+
+Environment variables:
+- `PYGUARD_AI_PROVIDER=gemini`
+- `GEMINI_API_KEY=...`
+- `GEMINI_MODEL=models/gemini-2.5-flash-lite` (default)
 
 ---
 
@@ -106,6 +145,7 @@ python cli.py path/to/your_file.py --ai
 - Findings in the **Problems** pane with inline highlights
 - **Sidebar panel** with severity badges, CWE references, code snippets
 - Click any finding to jump to the exact line
+- AI provider selection via `Ctrl+Shift+P` → `PyGuard: Select AI Provider`
 
 **Settings:**
 
@@ -113,7 +153,11 @@ python cli.py path/to/your_file.py --ai
 |---------|---------|-------------|
 | `pyguard.analyzeOnSave` | `true` | Auto-analyze on file save |
 | `pyguard.pythonPath` | `python3` | Python interpreter path |
-| `pyguard.aiEnabled` | `true` | Enable Gemini AI explanations |
+| `pyguard.aiEnabled` | `false` | Enable AI-powered explanations |
+| `pyguard.aiProvider` | `ollama` | AI backend: `ollama` (local) or `gemini` (cloud) |
+| `pyguard.ollamaModel` | `llama3.2` | Ollama model name |
+| `pyguard.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
+| `pyguard.geminiModel` | `models/gemini-2.5-flash-lite` | Gemini model name |
 
 ---
 
@@ -123,6 +167,7 @@ python cli.py path/to/your_file.py --ai
 VS Code (TypeScript)
   extension.ts       → persistent bridge, debounce, activate/deactivate
   SidebarProvider.ts → WebView with postMessage incremental updates
+  aiKey.ts           → AI provider selection, Gemini key management
         │
         │ spawn / JSON stdin/stdout
         ▼
@@ -136,6 +181,8 @@ Python Engine
   engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
   rules/                  → 26 security rule modules (PYG002–PYG030)
   rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
+  ai/client.py           → unified AI provider router (Ollama + Gemini)
+  ai/ollama_client.py    → local LLM inference via Ollama
 ```
 
 ---
@@ -208,7 +255,8 @@ Add new CWEs by editing the `CWE_DATABASE` dict in `rules/auto_rule_generator.py
 - Python 3.10+
 - VS Code 1.80+ (for extension)
 - Dependencies: `pip install -r requirements.txt`
-- Gemini API key (optional, for AI explanations)
+- Ollama (optional, for local AI): https://ollama.com
+- Gemini API key (optional, for cloud AI): https://aistudio.google.com/apikey
 
 ---
 
@@ -219,7 +267,11 @@ PyGuard/
 ├── src/                    # VS Code extension (TypeScript)
 │   ├── extension.ts        # Persistent bridge, debounce, activate
 │   ├── SidebarProvider.ts  # WebView panel via postMessage
-│   └── aiKey.ts            # Gemini key management
+│   ├── aiKey.ts            # AI provider selection, Gemini key management
+│   └── *.map               # Source maps
+├── ai/                     # AI backends
+│   ├── client.py           # Unified provider router (Ollama + Gemini)
+│   └── ollama_client.py    # Local LLM via Ollama
 ├── core/                   # Analysis core
 │   ├── analyzer.py         # Language routing, AST parse
 │   ├── AST_parser.py       # Alias collection, call resolution
@@ -244,6 +296,15 @@ PyGuard/
 ---
 
 ## Changelog
+
+### v1.0.1 — 2026-06-01
+
+**New features:**
+- **Ollama (local AI) support** — use local LLMs instead of Gemini cloud API
+- **Unified AI provider router** — `ai/client.py` routes to Ollama or Gemini via `PYGUARD_AI_PROVIDER`
+- **AI provider selection** — new `PyGuard: Select AI Provider` command in VS Code
+- **New settings** — `pyguard.aiProvider`, `pyguard.ollamaModel`, `pyguard.ollamaUrl`, `pyguard.geminiModel`
+- `pyguard.aiEnabled` default changed to `false` (opt-in AI)
 
 ### v1.0.0 — 2026-06-01
 

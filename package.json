@@ -2,7 +2,7 @@
   "name": "pyguard",
   "displayName": "PyGuard",
   "description": "AST-based security vulnerability scanner for Python and other languages",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/eenverylmz/PyGuard.git"
@@ -33,6 +33,10 @@
       {
         "command": "pyguard.clearApiKey",
         "title": "PyGuard: Clear Gemini API Key"
+      },
+      {
+        "command": "pyguard.selectProvider",
+        "title": "PyGuard: Select AI Provider"
       }
     ],
     "viewsContainers": {
@@ -76,8 +80,33 @@
         },
         "pyguard.aiEnabled": {
           "type": "boolean",
-          "default": true,
-          "description": "Enable AI-powered explanations via Gemini."
+          "default": false,
+          "description": "Enable AI-powered explanations for findings."
+        },
+        "pyguard.aiProvider": {
+          "type": "string",
+          "default": "ollama",
+          "enum": ["ollama", "gemini"],
+          "enumDescriptions": [
+            "Local LLM via Ollama (no API key needed)",
+            "Google Gemini cloud API (requires API key)"
+          ],
+          "description": "AI backend for vulnerability explanations."
+        },
+        "pyguard.ollamaModel": {
+          "type": "string",
+          "default": "llama3.2",
+          "description": "Ollama model name. Run 'ollama pull <model>' first."
+        },
+        "pyguard.ollamaUrl": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "Ollama server URL."
+        },
+        "pyguard.geminiModel": {
+          "type": "string",
+          "default": "models/gemini-2.5-flash-lite",
+          "description": "Gemini model name (only used when provider is gemini)."
         }
       }
     }

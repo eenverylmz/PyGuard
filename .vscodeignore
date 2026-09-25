@@ -1,4 +1,5 @@
 .vscode/**
+.venv/**
 venv/**
 node_modules/**
 src/**
@@ -8,9 +9,16 @@ AI_FINDINGS_TXT/**
 PyGuard/**
 **/__pycache__/**
 **/*.pyc
+**.pytest_cache/**
 .env
+.env.*
 .git/**
+.gitignore
 *.map
 tsconfig.json
-.gitignore
+tests/**
+test_*.py
+test_*.c
+test_*.cpp
+test_*.cs
 .directory

@@ -112,6 +112,17 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     word-break: break-all;
     color: var(--vscode-textPreformat-foreground);
   }
+  .ai-explain {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-left: 3px solid #4fc3f7;
+    background: var(--vscode-textCodeBlock-background);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--vscode-textPreformat-foreground);
+  }
 </style>
 </head>
 <body>
@@ -160,6 +171,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
           '<div class="meta">📄 ' + esc(file) + ' : line ' + f.line + '</div>' +
           '<div class="desc">' + esc(f.description) + '</div>' +
           '<pre class="code">' + esc(f.code || '') + '</pre>' +
+          (f.ai_explanation ? '<div class="ai-explain">' + esc(f.ai_explanation) + '</div>' : '') +
         '</div>';
       }
 

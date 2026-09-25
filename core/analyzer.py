@@ -124,6 +124,27 @@ def _filter_by_confidence(findings, min_confidence: float = 0.0):
     return [f for f in findings if (f.confidence or 0.0) >= min_confidence]
 
 
+def _deduplicate_findings(findings) -> list:
+    """Remove duplicate findings based on (rule_id, file_path, line, code).
+    Also deduplicates by (CWE, file_path, line) for rules with different IDs but same issue.
+    """
+    seen = set()
+    seen_by_cwe_line = set()
+    unique = []
+    for f in findings:
+        key = (f.rule_id, f.file_path, f.line, f.code)
+        # Normalize CWE for comparison
+        cwe = (f.cwe or "").upper().replace(" ", "").replace("-", "")
+        cwe_key = (cwe, f.file_path, f.line)
+        
+        if key not in seen and cwe_key not in seen_by_cwe_line:
+            seen.add(key)
+            if cwe:  # Only add CWE key if CWE is present
+                seen_by_cwe_line.add(cwe_key)
+            unique.append(f)
+    return unique
+
+
 # ── Main analyzer ─────────────────────────────────────────────────────────────
 
 def analyze_source(source_code: str, file_path: str = "<memory>",
@@ -180,6 +201,9 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
 
     # 2. Confidence threshold filtering
     findings = _filter_by_confidence(findings, min_confidence)
+
+    # 3. Deduplicate findings (same rule, file, line, code)
+    findings = _deduplicate_findings(findings)
 
     return findings
 
