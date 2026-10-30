@@ -19,6 +19,12 @@
     "onStartupFinished"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "PyGuard runs a configured Python interpreter on the files in the workspace."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -76,6 +82,7 @@
         "pyguard.pythonPath": {
           "type": "string",
           "default": "python3",
+          "scope": "machine",
           "description": "Path to the Python interpreter used to run PyGuard."
         },
         "pyguard.aiEnabled": {
@@ -85,6 +92,7 @@
         },
         "pyguard.aiProvider": {
           "type": "string",
+          "scope": "machine",
           "default": "ollama",
           "enum": ["ollama", "gemini"],
           "enumDescriptions": [
@@ -101,6 +109,7 @@
         "pyguard.ollamaUrl": {
           "type": "string",
           "default": "http://localhost:11434",
+          "scope": "machine",
           "description": "Ollama server URL."
         },
         "pyguard.geminiModel": {

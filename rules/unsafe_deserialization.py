@@ -1,31 +1,36 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID = "PYG022"
 
+_PICKLE_MODULES = ("pickle", "cPickle", "_pickle", "dill")
+_DANGEROUS = {f"{m}.{f}" for m in _PICKLE_MODULES for f in ("load", "loads", "Unpickler")} | {
+    "Unpickler",
+    "marshal.load", "marshal.loads",
+    "shelve.open",
+    "jsonpickle.decode",
+    "torch.load",
+}
+
+def _weights_only(node: ast.Call) -> bool:
+    return any(
+        kw.arg == "weights_only" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+        for kw in node.keywords
+    )
+
 def check(node: ast.Call, ctx=None) -> list:
-    findings = []
+    name = resolve_call_name(node, (ctx or {}).get("import_aliases"))
 
-    # Check for pickle.loads / pickle.load / cPickle.loads / cPickle.load / _pickle
-    dangerous = False
-    if isinstance(node.func, ast.Attribute):
-        if node.func.attr in ("loads", "load", "Unpickler"):
-            mod = node.func.value
-            if isinstance(mod, ast.Name) and mod.id in ("pickle", "cPickle", "_pickle"):
-                dangerous = True
-    elif isinstance(node.func, ast.Name):
-        if node.func.id in ("Unpickler",):
-            dangerous = True
+    if name not in _DANGEROUS or (name == "torch.load" and _weights_only(node)):
+        return []
 
-    if dangerous:
-        findings.append(Vulnerability(
-            rule_id=RULE_ID,
-            name="Unsafe deserialization (pickle)",
-            severity="critical",
-            description="Pickle deserialization of untrusted data can lead to arbitrary code execution. Use json for safe serialization.",
-            line=getattr(node, "lineno", 1),
-            cwe="CWE 502",
-            code="",
-        ))
-
-    return findings
+    return [Vulnerability(
+        rule_id=RULE_ID,
+        name=f"Unsafe deserialization ({name.split('.')[0]})",
+        severity="critical",
+        description="Deserializing untrusted data can lead to arbitrary code execution. Use json for safe serialization.",
+        line=getattr(node, "lineno", 1),
+        cwe="CWE 502",
+        code="",
+    )]

@@ -3,12 +3,6 @@ from core.result import Vulnerability
 
 RULE_ID = "PYG028"
 
-_DANGEROUS_RE = {
-    "re.compile": None,  # re.compile itself is fine, but re.match with user input is risky
-}
-
-_SUSPICIOUS_INPUT_NAMES = {"input", "user_input", "data", "request", "param", "text", "content"}
-
 def check(node: ast.Call, ctx=None) -> list:
     findings = []
 
@@ -36,32 +30,6 @@ def check(node: ast.Call, ctx=None) -> list:
                     description=f"tempfile.{node.func.attr}() creates predictable filenames vulnerable to race conditions. Use mkstemp().",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 377",
-                    code="",
-                ))
-
-        # Check for random.random() for security purposes
-        if node.func.attr == "random" and isinstance(node.func.value, ast.Name):
-            if node.func.value.id == "random":
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name="Insecure PRNG: random.random()",
-                    severity="medium",
-                    description="random.random() is not cryptographically secure. Use secrets module or os.urandom() for security-sensitive operations.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 338",
-                    code="",
-                ))
-
-        # Check for random.randint for security
-        if node.func.attr in ("randint", "choice", "randrange") and isinstance(node.func.value, ast.Name):
-            if node.func.value.id == "random":
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name=f"Insecure PRNG: random.{node.func.attr}()",
-                    severity="medium",
-                    description=f"random.{node.func.attr}() is not cryptographically secure. Use secrets module for tokens/passwords.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 338",
                     code="",
                 ))
 

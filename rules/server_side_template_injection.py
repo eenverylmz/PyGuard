@@ -1,60 +1,31 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID = "PYG023"
 
-# SSTI-vulnerable template engines
-_DANGEROUS_PATTERNS = {
-    "jinja2": {
-        "Template": ("SSTI via jinja2.Template", "critical", "CWE 1336"),
-        "Environment": (None, None, None),  # Environment itself is ok, but...
-    },
-    "mako": {
-        "Template": ("SSTI via mako.Template", "critical", "CWE 1336"),
-    },
-    "django.template": {
-        "Template": ("SSTI via Django Template", "critical", "CWE 1336"),
-        "loader.get_template": (None, None, None),
-    },
-}
-
-_SUSPICIOUS_NAMES = {"input", "data", "user_input", "request", "query", "param", "args", "payload"}
+_TEMPLATE_CALLS = {"Template", "jinja2.Template", "mako.template.Template", "django.template.Template"}
+_TEMPLATE_STRING_CALLS = {"render_template_string", "flask.render_template_string"}
 
 def _is_dynamic(arg: ast.expr) -> bool:
-    if isinstance(arg, ast.Constant):
-        return False
     if isinstance(arg, ast.Name):
-        return any(s in arg.id.lower() for s in _SUSPICIOUS_NAMES)
-    if isinstance(arg, (ast.JoinedStr, ast.BinOp, ast.Call, ast.Subscript)):
-        return True
-    return False
+        return not arg.id.isupper()  # UPPER_CASE is a module constant by convention
+    return isinstance(arg, (ast.JoinedStr, ast.BinOp, ast.Call, ast.Subscript, ast.Attribute))
 
 def check(node: ast.Call, ctx=None) -> list:
-    findings = []
+    name = resolve_call_name(node, (ctx or {}).get("import_aliases"))
 
-    if isinstance(node.func, ast.Attribute):
-        if node.func.attr == "render":
-            findings.append(Vulnerability(
-                rule_id=RULE_ID,
-                name="Server-Side Template Injection",
-                severity="critical",
-                description="Template rendered with potentially user-controlled data. Avoid rendering untrusted input directly in templates.",
-                line=getattr(node, "lineno", 1),
-                cwe="CWE 1336",
-                code="",
-            ))
+    if name not in _TEMPLATE_CALLS | _TEMPLATE_STRING_CALLS:
+        return []
+    if not node.args or not _is_dynamic(node.args[0]):
+        return []
 
-    # Check for Template(string) with dynamic content
-    if isinstance(node.func, ast.Name) and node.func.id == "Template":
-        if node.args and _is_dynamic(node.args[0]):
-            findings.append(Vulnerability(
-                rule_id=RULE_ID,
-                name="SSTI via dynamic Template instantiation",
-                severity="critical",
-                description="Template created from dynamic/string input can lead to server-side template injection.",
-                line=getattr(node, "lineno", 1),
-                cwe="CWE 1336",
-                code="",
-            ))
-
-    return findings
+    return [Vulnerability(
+        rule_id=RULE_ID,
+        name="SSTI via dynamic template source",
+        severity="critical",
+        description="Template created from dynamic/string input can lead to server-side template injection.",
+        line=getattr(node, "lineno", 1),
+        cwe="CWE 1336",
+        code="",
+    )]

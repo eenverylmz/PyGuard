@@ -16,7 +16,8 @@ import urllib.request
 import urllib.error
 
 _OLLAMA_URL = "http://localhost:11434"
-_DEFAULT_MODEL = "hermes3:3b"
+_DEFAULT_MODEL = "llama3.2"
+_TIMEOUT_S = 120  # src/extension.ts AI_KILL_MS must stay above this
 
 
 def _get_model() -> str:
@@ -49,10 +50,9 @@ def _check_ollama() -> tuple[bool, str]:
         return False, f"Ollama check failed: {e}"
 
 
-def _call_ollama(prompt: str, model: str = "") -> str:
+def _call_ollama(prompt: str, num_predict: int = 512) -> str:
     """Call Ollama generate API and return the response text."""
-    if not model:
-        model = _get_model()
+    model = _get_model()
     url = f"{_get_url()}/api/generate"
 
     body = json.dumps({
@@ -61,13 +61,13 @@ def _call_ollama(prompt: str, model: str = "") -> str:
         "stream": False,
         "options": {
             "temperature": 0.2,
-            "num_predict": 512,
+            "num_predict": num_predict,
         },
     }).encode()
 
     req = urllib.request.Request(url, data=body, method="POST",
                                   headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
         result = json.loads(resp.read().decode())
         return (result.get("response") or "").strip()
 
@@ -104,7 +104,6 @@ def explain_batch(findings: list) -> list[dict]:
 
     items = []
     for i, v in enumerate(findings, start=1):
-        loc = f"{getattr(v, 'file_path', '<memory>')} line {getattr(v, 'line', '?')}"
         items.append(
             f"Finding {i}\n"
             f"Rule: {v.name}\n"
@@ -125,7 +124,8 @@ def explain_batch(findings: list) -> list[dict]:
     )
 
     try:
-        raw = _call_ollama(prompt)
+        # The whole JSON array must fit, or the reply is cut off mid-string
+        raw = _call_ollama(prompt, num_predict=min(4096, 256 * len(findings) + 256))
         if not raw:
             return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": "⚠️ Empty Ollama response"}]
 
@@ -140,8 +140,7 @@ def explain_batch(findings: list) -> list[dict]:
             return data
         return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ Unexpected format: {str(data)[:100]}"}]
     except json.JSONDecodeError:
-        # Return raw text as fallback
-        return [{"index": 1, "risk": raw[:500], "fix": "", "notes": "(raw output, JSON parse failed)"}]
+        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": "⚠️ Ollama reply was not valid JSON (possibly cut off)"}]
     except urllib.error.URLError as e:
         return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ Ollama unreachable: {e.reason}"}]
     except Exception as e:

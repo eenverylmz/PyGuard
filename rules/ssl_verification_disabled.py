@@ -1,24 +1,24 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID = "PYG025"
-
-# Functions that disable SSL/TLS verification
-_SSL_BYPASS_CALLS = {
-    "urllib3.disable_warnings",
-    "requests.packages.urllib3.disable_warnings",
-}
-
-_SSL_BYPASS_KEYWORDS = {
-    "verify": False,    # requests.get(url, verify=False)
-    "ssl_context": None,  # Custom SSL context manipulation
-    "cert_reqs": "ssl.CERT_NONE",
-}
 
 _SUSPICIOUS_SSL_ATTRS = {"CERT_NONE", "CERT_OPTIONAL"}
 
 def check(node: ast.Call, ctx=None) -> list:
     findings = []
+
+    if resolve_call_name(node, (ctx or {}).get("import_aliases")) == "ssl._create_unverified_context":
+        findings.append(Vulnerability(
+            rule_id=RULE_ID,
+            name="SSL/TLS certificate verification disabled",
+            severity="high",
+            description="ssl._create_unverified_context() disables certificate validation, enabling man-in-the-middle attacks.",
+            line=getattr(node, "lineno", 1),
+            cwe="CWE 295",
+            code="",
+        ))
 
     # Check for verify=False in keyword arguments
     for kw in node.keywords:
@@ -44,8 +44,5 @@ def check(node: ast.Call, ctx=None) -> list:
                     cwe="CWE 295",
                     code="",
                 ))
-
-    # Check for CERT_NONE usage in assignments
-    # (handled via attribute assignment patterns)
 
     return findings

@@ -22,3 +22,11 @@ test_*.c
 test_*.cpp
 test_*.cs
 .directory
+*.md
+!README.md
+!LICENSE
+rules_bak_*/**
+db.sqlite3
+html/**
+*.vsix
+.claude/**

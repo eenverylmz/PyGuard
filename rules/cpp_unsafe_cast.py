@@ -31,10 +31,19 @@ def _is_reinterpret_cast(node, source_bytes: bytes) -> bool:
     return "reinterpret_cast" in snippet
 
 
+def _is_arithmetic_cast(node) -> bool:
+    """(int)d, (unsigned long)n: a value conversion, not a reinterpretation."""
+    descriptor = node.child_by_field_name("type")
+    return (descriptor is not None
+            and descriptor.child_by_field_name("declarator") is None
+            and descriptor.child_by_field_name("type").type in ("primitive_type", "sized_type_specifier"))
+
+
 def check(node, ctx=None) -> list:
     findings = []
-    source_bytes = (ctx or {}).get("source_bytes", b"")
-    if not source_bytes:
+    ctx = ctx or {}
+    source_bytes = ctx.get("source_bytes", b"")
+    if not source_bytes or ctx.get("language") != "cpp":
         return findings
 
     snippet = _get_snippet(node, source_bytes)
@@ -43,7 +52,7 @@ def check(node, ctx=None) -> list:
         # C-style cast: (int*)ptr, (char*)&data
         # tree-sitter-cpp parses these as cast_expression
         # Make sure it's not a static_cast/dynamic_cast (those use call_expression)
-        if "reinterpret_cast" not in snippet and "static_cast" not in snippet:
+        if "reinterpret_cast" not in snippet and "static_cast" not in snippet and not _is_arithmetic_cast(node):
             findings.append(Vulnerability(
                 rule_id=RULE_ID,
                 name="Unsafe C-style cast",

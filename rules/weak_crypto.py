@@ -1,23 +1,23 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID="PYG010"
 WEAK_HASHES = {"md5", "sha1"}
 
-def check(node: ast.Call) -> list:
-    findings = []
+def check(node: ast.Call, ctx=None) -> list:
+    name = resolve_call_name(node, (ctx or {}).get("import_aliases"))
+    algo = name.removeprefix("hashlib.")
 
-    if isinstance(node.func, ast.Attribute):
-        if node.func.attr in WEAK_HASHES:
-            if isinstance(node.func.value, ast.Name) and node.func.value.id == "hashlib":
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name="Weak cryptographic hash",
-                    severity="medium",
-                    description=f"Use of weak hash algorithm ({node.func.attr}). Use SHA-256 or stronger.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 328",
-                    code=f"hashlib.{node.func.attr}(...)",
-                ))
+    if algo == name or algo not in WEAK_HASHES:
+        return []
 
-    return findings
+    return [Vulnerability(
+        rule_id=RULE_ID,
+        name="Weak cryptographic hash",
+        severity="medium",
+        description=f"Use of weak hash algorithm ({algo}). Use SHA-256 or stronger.",
+        line=getattr(node, "lineno", 1),
+        cwe="CWE 328",
+        code=f"hashlib.{algo}(...)",
+    )]

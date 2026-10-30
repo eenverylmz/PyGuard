@@ -12,7 +12,7 @@ const diagnosticCollection =
 
 function getPythonPath(): string {
   const cfg = vscode.workspace.getConfiguration("pyguard");
-  return cfg.get<string>("pythonPath", "python3");
+  return cfg.get<string>("pythonPath", "python3").trim() || "python3";
 }
 
 function getBridgePath(context: vscode.ExtensionContext): string {
@@ -33,52 +33,79 @@ function severityToDiagnostic(severity: string): vscode.DiagnosticSeverity {
 
 // ── Persistent Bridge Process ─────────────────────────────────────────────────
 
-interface BridgeProc {
-  process: cp.ChildProcess;
-  ready: boolean;
+interface InflightScan {
+  tag: number;
+  settle: (error: string | null, findings?: Finding[]) => void;
 }
 
-let _bridge: BridgeProc | null = null;
-let _bridgeRefcount = 0;
+let _bridge: cp.ChildProcess | null = null;
+let _inflight: InflightScan | null = null;
 
-function getBridge(shell: string, bridge: string): BridgeProc {
-  if (_bridge && !_bridge.process.killed) {
-    _bridgeRefcount++;
-    return _bridge;
-  }
+function getBridge(shell: string, bridge: string): cp.ChildProcess {
+  if (_bridge) return _bridge;
 
   const proc = cp.spawn(shell, [bridge], {
     cwd: path.dirname(bridge),
     stdio: ["pipe", "pipe", "pipe"],
   });
+  _bridge = proc;
 
-  _bridge = { process: proc, ready: true };
-  _bridgeRefcount = 1;
+  let stdout = "";
+  let stderrTail = "";
 
-  proc.on("exit", () => {
+  const onDead = (reason: string) => {
+    if (_bridge !== proc) return;  // already replaced, or killed on purpose
     _bridge = null;
+    _inflight?.settle(stderrTail ? `${reason}: ${stderrTail}` : reason);
+  };
+
+  proc.stdout!.on("data", (d: Buffer) => {
+    stdout += d.toString();
+    let nl: number;
+    while ((nl = stdout.indexOf("\n")) !== -1) {
+      const line = stdout.slice(0, nl).trim();
+      stdout = stdout.slice(nl + 1);
+      if (line) onBridgeLine(line);
+    }
   });
 
-  proc.on("error", (err) => {
-    console.error("[PyGuard] bridge process error:", err);
-    _bridge = null;
+  proc.stderr!.on("data", (d: Buffer) => {
+    console.error("[PyGuard] bridge stderr:", d.toString().trim());
+    stderrTail = (stderrTail + d.toString()).slice(-500).trim();
   });
 
-  return _bridge;
+  // A write to a dead child fails asynchronously; "close" below reports it.
+  proc.stdin!.on("error", (err) => console.error("[PyGuard] bridge write error:", err));
+  proc.on("error", (err) => onDead(`could not start '${shell}' (${err.message})`));
+  proc.on("close", (code) => onDead(`the Python bridge exited with code ${code}`));
+
+  return proc;
 }
 
-function releaseBridge() {
-  _bridgeRefcount = Math.max(0, _bridgeRefcount - 1);
-  // Keep the process alive for potential reuse; don't kill on zero.
-  // It will be cleaned up on extension deactivation.
+function onBridgeLine(line: string) {
+  let resp: any;
+  try {
+    resp = JSON.parse(line);
+  } catch {
+    console.error("[PyGuard] unreadable bridge output:", line.slice(0, 200));
+    return;
+  }
+  if (!_inflight) return;
+  if (resp.error) {
+    _inflight.settle(String(resp.error));
+  } else if (resp._tag === _inflight.tag) {
+    if (Array.isArray(resp.findings)) _inflight.settle(null, resp.findings);
+    else _inflight.settle("the Python bridge sent an unexpected response");
+  }
+  // Any other tag is the late answer to a request that already gave up.
 }
 
 export function killBridge() {
-  if (_bridge && !_bridge.process.killed) {
-    _bridge.process.stdin?.end();
-    _bridge.process.kill();
+  if (_bridge) {
+    const proc = _bridge;
     _bridge = null;
-    _bridgeRefcount = 0;
+    proc.stdin?.end();
+    proc.kill();
   }
 }
 
@@ -125,98 +152,136 @@ interface Finding {
 }
 
 let _busying = false;
+let _nextTag = 0;
+let _failureShown = false;
+const _queued = new Map<string, vscode.TextDocument>();  // saved during a scan, latest per file
+
+const BRIDGE_TIMEOUT_MS = 15000;
+
+// VS Code language id -> scanner language; unlisted ids fall back to the file extension.
+const LANGUAGE_MAP: Record<string, string> = {
+  python: "python", javascript: "javascript", typescript: "javascript",
+  javascriptreact: "javascript", typescriptreact: "javascript",
+  java: "java", php: "php", go: "go", rust: "rust",
+  c: "c", cpp: "cpp", csharp: "csharp",
+};
 
 function runAnalysis(
   document: vscode.TextDocument,
   context: vscode.ExtensionContext,
   sidebar: PyGuardSidebarProvider
 ): void {
-  if (_busying) return;
+  if (_busying) {
+    _queued.set(document.uri.toString(), document);
+    return;
+  }
   _busying = true;
+  sidebar.setStatus("scanning");
 
-  const python = getPythonPath();
-  const bridge = getBridgePath(context);
   const source = document.getText();
+  const language = LANGUAGE_MAP[document.languageId] ?? "generic";
+  const tag = ++_nextTag;
 
-  const extMap: Record<string, string> = {
-    python: "python", javascript: "javascript", typescript: "javascript",
-    java: "java", php: "php", go: "go", rust: "rust",
-  };
-  const language = extMap[document.languageId] ?? "generic";
+  const settle = (error: string | null, findings: Finding[] = []) => {
+    clearTimeout(timer);
+    _inflight = null;
+    _busying = false;
+    if (error) reportScanFailure(error, sidebar);
+    else showFindings(document, source, findings, context, sidebar);
 
-  const payload = JSON.stringify({ source, file_path: document.fileName, language });
-  const b = getBridge(python, bridge);
-
-  let buffer = "";
-  let gotResponse = false;
-
-  const onData = (d: Buffer) => {
-    if (gotResponse) return;
-    buffer += d.toString();
-    const nl = buffer.indexOf("\n");
-    if (nl === -1) return;
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
-    if (!line) return;
-    let resp: any;
-    try { resp = JSON.parse(line); } catch { buffer = line + buffer; return; }
-    gotResponse = true;
-    b.process.stdout!.off("data", onData);
-    b.process.stderr!.off("data", onErr);
-    releaseBridge();
-    const findings: Finding[] = Array.isArray(resp) ? resp : [];
-    showFindings(findings);
-  };
-
-  const onErr = (d: Buffer) => {
-    console.error("[PyGuard] bridge stderr:", d.toString().trim());
+    const next = _queued.entries().next();
+    if (!next.done) {
+      _queued.delete(next.value[0]);
+      runAnalysis(next.value[1], context, sidebar);
+    }
   };
 
   const timer = setTimeout(() => {
-    b.process.stdout!.off("data", onData);
-    b.process.stderr!.off("data", onErr);
-    releaseBridge();
-    console.error("[PyGuard] bridge timeout");
-    _busying = false;
-    showFindings([]);
-  }, 15000);
+    killBridge();  // a stuck analysis would otherwise delay every later scan
+    settle(`analysis timed out after ${BRIDGE_TIMEOUT_MS / 1000}s`);
+  }, BRIDGE_TIMEOUT_MS);
 
-  function showFindings(findings: Finding[]) {
-    clearTimeout(timer);
+  _inflight = { tag, settle };
 
-    const diagnostics = findings.map((f) => {
-      const ln = Math.max(0, (f.line ?? 1) - 1);
-      const diag = new vscode.Diagnostic(
-        new vscode.Range(ln, f.col ?? 0, f.end_line ? f.end_line - 1 : ln, f.end_col ?? (f.col ?? 0) + 1),
-        f.cwe ? `[PyGuard] ${f.name} [${f.cwe}] — ${f.description}` : `[PyGuard] ${f.name} — ${f.description}`,
-        severityToDiagnostic(f.severity)
-      );
-      diag.source = "PyGuard";
-      diag.code = f.rule_id;
-      return diag;
-    });
-
-    diagnosticCollection.set(document.uri, diagnostics);
-    sidebar.updateFindings(findings);
-
-    if (findings.length > 0) {
-      // Async AI — non-blocking
-      runAiExplain(findings, context, sidebar);
-      vscode.window.setStatusBarMessage(`$(shield) PyGuard: ⚠️ ${findings.length} finding(s)`, 5000);
-    } else {
-      vscode.window.setStatusBarMessage("$(shield) PyGuard: ✅ Clean", 4000);
-    }
-    _busying = false;
+  try {
+    const b = getBridge(getPythonPath(), getBridgePath(context));
+    b.stdin!.write(JSON.stringify({ source, file_path: document.fileName, language, _tag: tag }) + "\n");
+  } catch (e) {
+    settle(`could not start the Python bridge (${e instanceof Error ? e.message : e})`);
   }
+}
 
-  b.process.stdout!.on("data", onData);
-  b.process.stderr!.on("data", onErr);
+// A failed scan says nothing about the file, so its old diagnostics stay.
+function reportScanFailure(message: string, sidebar: PyGuardSidebarProvider) {
+  const text = `PyGuard could not analyze the file: ${message}`;
+  console.error("[PyGuard]", text);
+  sidebar.setStatus("error", text);
+  vscode.window.setStatusBarMessage("$(shield) PyGuard: ❌ Scan failed", 5000);
+  if (!_failureShown) {
+    _failureShown = true;
+    vscode.window.showErrorMessage(text);
+  }
+}
 
-  try { b.process.stdin!.write(payload + "\n"); }
-  catch (e) { console.error("[PyGuard] bridge write error:", e); _busying = false; showFindings([]); }
+// Python and tree-sitter columns are UTF-8 bytes, VS Code ranges are UTF-16 units.
+function utf16Col(lines: string[], line: number, byteCol: number): number {
+  const text = lines[line];
+  if (text === undefined) return byteCol;
+  return Buffer.from(text, "utf8").subarray(0, byteCol).toString("utf8").length;
+}
+
+function showFindings(
+  document: vscode.TextDocument,
+  source: string,
+  findings: Finding[],
+  context: vscode.ExtensionContext,
+  sidebar: PyGuardSidebarProvider
+) {
+  _failureShown = false;
+  cancelAi();
+  const lines = source.split("\n");
+
+  const diagnostics = findings.map((f) => {
+    const ln = Math.max(0, (f.line ?? 1) - 1);
+    const endLn = f.end_line ? f.end_line - 1 : ln;
+    const col = utf16Col(lines, ln, f.col ?? 0);
+    const diag = new vscode.Diagnostic(
+      new vscode.Range(ln, col, endLn, f.end_col != null ? utf16Col(lines, endLn, f.end_col) : col + 1),
+      f.cwe ? `[PyGuard] ${f.name} [${f.cwe}] — ${f.description}` : `[PyGuard] ${f.name} — ${f.description}`,
+      severityToDiagnostic(f.severity)
+    );
+    diag.source = "PyGuard";
+    diag.code = f.rule_id;
+    return diag;
+  });
+
+  diagnosticCollection.set(document.uri, diagnostics);
+  sidebar.updateFindings(findings);
+  sidebar.setStatus("ready");
+
+  if (findings.length > 0) {
+    // Async AI — non-blocking
+    runAiExplain(findings, context, sidebar);
+    vscode.window.setStatusBarMessage(`$(shield) PyGuard: ⚠️ ${findings.length} finding(s)`, 5000);
+  } else {
+    vscode.window.setStatusBarMessage("$(shield) PyGuard: ✅ Clean", 4000);
+  }
 }
 
 // ── AI Integration ────────────────────────────────────────────────────────────
+
+// Above the HTTP timeout in ai/ollama_client.py, or a slow local model gets killed mid-answer.
+const AI_KILL_MS = 130000;
+
+// The sidebar shows only the latest scan, so a newer scan makes any running AI job pointless.
+let _aiGeneration = 0;
+let _aiProc: cp.ChildProcess | null = null;
+
+function cancelAi() {
+  _aiGeneration++;
+  _aiProc?.kill();
+  _aiProc = null;
+}
 
 function runAiExplain(
   findings: Finding[],
@@ -226,6 +291,10 @@ function runAiExplain(
   const aiCfg = vscode.workspace.getConfiguration("pyguard");
   if (!aiCfg.get<boolean>("aiEnabled", false)) return;
 
+  const explainable = findings.filter((f) => f.rule_id !== "PYGERR");
+  if (explainable.length === 0) return;
+
+  const generation = _aiGeneration;
   const python = getPythonPath();
   const aiScript = path.join(extensionContext.extensionPath, "ai_on_save.py");
   try { require("fs").accessSync(aiScript); } catch { return; }
@@ -253,33 +322,39 @@ function runAiExplain(
   }
 
   function spawnAiProcess() {
+    if (generation !== _aiGeneration) return;
+
     const proc = cp.spawn(python, [aiScript], {
       cwd: extensionContext.extensionPath, env, stdio: ["pipe", "pipe", "pipe"],
     });
+    _aiProc = proc;
 
-    const payload = JSON.stringify(findings.map((f) => ({
+    const payload = JSON.stringify(explainable.map((f) => ({
       rule_id: f.rule_id, name: f.name, severity: f.severity,
       description: f.description, line: f.line, col: f.col, code: f.code,
       cwe: f.cwe, file_path: f.file_path, language: f.language,
     })));
 
+    proc.on("error", (err) => console.error("[PyGuard] AI process error:", err));
+    proc.stdin!.on("error", (err) => console.error("[PyGuard] AI write error:", err));
     proc.stdin!.write(payload + "\n");
     proc.stdin!.end();
 
     let stdout = "";
-    const aiTimer = setTimeout(() => { proc.kill(); }, 30000);
+    const aiTimer = setTimeout(() => { proc.kill(); }, AI_KILL_MS);
 
     proc.stdout!.on("data", (d: Buffer) => (stdout += d.toString()));
     proc.stderr!.on("data", (d: Buffer) => console.error("[PyGuard] AI:", d.toString().trim()));
 
     proc.on("close", () => {
       clearTimeout(aiTimer);
+      if (generation !== _aiGeneration) return;
+      _aiProc = null;
       try {
         const result = JSON.parse(stdout.trim());
-        if (result.error || !result.json) return;
-        const report: any[] = JSON.parse(require("fs").readFileSync(result.json, "utf-8"));
+        if (result.error || !Array.isArray(result.findings)) return;
         const aiMap = new Map<string, any>();
-        for (const e of report) aiMap.set(`${e.rule_id}:${e.line}`, e);
+        for (const e of result.findings) aiMap.set(`${e.rule_id}:${e.line}`, e);
         const enriched = findings.map((f) => {
           const ai = aiMap.get(`${f.rule_id}:${f.line}`);
           if (ai) {
@@ -358,6 +433,7 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  cancelAi();
   killBridge();
   diagnosticCollection.dispose();
 }

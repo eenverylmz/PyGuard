@@ -3,18 +3,15 @@
 Persistent stdin/stdout bridge for PyGuard VS Code extension.
 
 Protocol (JSON lines, request-response):
-  Request:  {"source": "...", "file_path": "...", "language": "..."}
-  Response: [{"rule_id": "...", ...}, ...]
+  Request:  {"source": "...", "file_path": "...", "language": "...", "_tag": 1}
+  Response: {"_tag": 1, "findings": [{"rule_id": "...", ...}, ...]}
+            (a plain findings list when the request has no _tag)
 
 The process stays alive for the lifetime of the extension, eliminating
 Python interpreter startup overhead on every save.
 """
 import sys
 import json
-import os
-
-# Allow overriding the rules directory via env var
-_rules_dir = os.environ.get("PYGUARD_RULES_DIR")
 
 def _bootstrap():
     """Import analyzer once at startup."""
@@ -22,6 +19,10 @@ def _bootstrap():
     return analyze_source
 
 def main():
+    # The extension writes UTF-8 whatever the OS locale says
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+
     analyze_source = _bootstrap()
 
     for line in sys.stdin:
@@ -31,6 +32,8 @@ def main():
 
         try:
             req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("request must be an object")
         except Exception:
             sys.stdout.write(json.dumps({"error": "invalid json"}) + "\n")
             sys.stdout.flush()
@@ -39,7 +42,7 @@ def main():
         req_tag = req.get("_tag")
         source = req.get("source", "")
         file_path = req.get("file_path", "<memory>")
-        language = req.get("language", "python")
+        language = req.get("language", "")
 
         try:
             findings = analyze_source(source, file_path=file_path, language=language)

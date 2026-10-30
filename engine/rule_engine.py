@@ -8,8 +8,11 @@ For C/C++ files → tree-sitter CST dispatch with string-based node type matchin
 
 import ast
 import inspect
+import logging
 from rules import load_rule_checks
 from core.AST_parser import collect_import_aliases
+
+logger = logging.getLogger("pyguard")
 
 # ── Pre-compute rule metadata at load time ────────────────────────────────────
 
@@ -129,6 +132,7 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
         "source_code": source_code,
         "file_path": file_path,
         "import_aliases": aliases,
+        "tree": tree,
     }
 
     for node in ast.walk(tree):
@@ -142,7 +146,8 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
                     vulns = check_fn(node, ctx)
                 else:
                     vulns = check_fn(node)
-            except Exception:
+            except Exception as e:
+                logger.warning("rule %s failed on %s: %r", check_fn.__module__, file_path, e)
                 continue
 
             if not vulns:
@@ -192,15 +197,20 @@ def run_ts_rules(tree, source_code: str, source_bytes: bytes,
                     vulns = check_fn(node, ctx)
                 else:
                     vulns = check_fn(node)
-            except Exception:
+            except Exception as e:
+                logger.warning("rule %s failed on %s: %r", check_fn.__module__, file_path, e)
                 continue
 
             if not vulns:
                 continue
 
             for v in vulns:
-                _apply_location(v, node, file_path, is_ts=True)
-                _apply_code_snippet_ts(v, node, source_bytes)
+                # A rule reporting away from the dispatched node sets its own location
+                if v.col is None:
+                    _apply_location(v, node, file_path, is_ts=True)
+                    _apply_code_snippet_ts(v, node, source_bytes)
+                else:
+                    v.file_path = file_path
                 v.language = language
                 findings.append(v)
 

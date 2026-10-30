@@ -4,7 +4,7 @@ PyGuard AI Client
 Unified AI backend: Gemini (cloud) or Ollama (local).
 
 Provider is selected via environment variable:
-    PYGUARD_AI_PROVIDER=ollama|gemini   (default: gemini)
+    PYGUARD_AI_PROVIDER=ollama|gemini   (default: ollama)
 
 For Ollama:
     PYGUARD_OLLAMA_URL=http://localhost:11434
@@ -15,17 +15,51 @@ For Gemini:
     GEMINI_MODEL=models/gemini-2.5-flash-lite
 """
 
+import dataclasses
+import json
 import os
+import re
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # .env support is optional; the environment still works
+
+_DEFAULT_PROVIDER = "ollama"
 
 
 def _get_provider() -> str:
-    return os.environ.get("PYGUARD_AI_PROVIDER", "gemini").lower()
+    return (os.environ.get("PYGUARD_AI_PROVIDER") or _DEFAULT_PROVIDER).lower()
+
+
+def _redact(vuln):
+    """A hardcoded-secret finding's code is the secret itself."""
+    if re.sub(r"\D", "", getattr(vuln, "cwe", None) or "") == "798":
+        return dataclasses.replace(vuln, code="<redacted secret>")
+    return vuln
+
+
+def redact_findings(findings: list) -> list:
+    """Call before findings reach a prompt or an AI report file."""
+    return [_redact(v) for v in findings]
+
+
+def _normalize_results(data) -> list[dict]:
+    """Model output is untrusted: pass on only dicts with an int index and str fields."""
+    if not isinstance(data, list) or (data and not any(isinstance(r, dict) for r in data)):
+        return _err(f"Unexpected AI response format: {str(data)[:100]}")
+    return [
+        {"index": r["index"], **{k: str(r.get(k) or "") for k in ("risk", "fix", "example", "notes")}}
+        for r in data if isinstance(r, dict) and isinstance(r.get("index"), int)
+    ]
 
 
 # ── Public API (used by ai_on_save.py) ────────────────────────────────────────
 
 def explain_single(vuln) -> str:
     """Explain a single vulnerability. Routes to selected provider."""
+    vuln = _redact(vuln)
     if _get_provider() == "ollama":
         from ai.ollama_client import explain_single as _ollama_single
         return _ollama_single(vuln)
@@ -34,26 +68,21 @@ def explain_single(vuln) -> str:
 
 def explain_batch(findings: list) -> list[dict]:
     """Batch-explain findings. Routes to selected provider."""
+    findings = redact_findings(findings)
     if _get_provider() == "ollama":
         from ai.ollama_client import explain_batch as _ollama_batch
-        return _ollama_batch(findings)
-    return _explain_batch_gemini(findings)
+        return _normalize_results(_ollama_batch(findings))
+    return _normalize_results(_explain_batch_gemini(findings))
 
 
 # ── Gemini implementation ─────────────────────────────────────────────────────
 
-import json
-import re
-from dotenv import load_dotenv
-from google import genai
-from google.genai import errors
-
-load_dotenv()
-
 _DEFAULT_MODEL = "models/gemini-2.5-flash-lite"
 
 
-def _get_client() -> genai.Client:
+def _get_client():
+    from google import genai  # not installed for Ollama-only setups
+
     api_key = os.environ.get("GEMINI_API_KEY", "")
     if not api_key:
         raise RuntimeError(
@@ -96,13 +125,11 @@ Return a short, clear explanation in plain text. No markdown."""
         client = _get_client()
         resp = client.models.generate_content(model=_get_model(), contents=prompt)
         return (resp.text or "").strip() or "AI response could not be generated."
-    except errors.ClientError as e:
-        if "RESOURCE_EXHAUSTED" in str(e):
-            return "⚠️ AI quota exhausted. Try again later."
-        return f"⚠️ API Error: {e}"
     except RuntimeError as e:
         return f"⚠️ Configuration Error: {e}"
     except Exception as e:
+        if "RESOURCE_EXHAUSTED" in str(e):
+            return "⚠️ AI quota exhausted. Try again later."
         return f"⚠️ AI unavailable: {e}"
 
 
@@ -112,7 +139,8 @@ def _explain_batch_gemini(findings: list) -> list[dict]:
 
     items = []
     for i, v in enumerate(findings, start=1):
-        loc = f"{getattr(v, 'file_path', '<memory>')} line {getattr(v, 'line', '?')}"
+        # Only the file name: the local path is nobody else's business
+        loc = f"{os.path.basename(getattr(v, 'file_path', None) or '<memory>')} line {getattr(v, 'line', '?')}"
         items.append(
             f"Finding {i}\nLocation: {loc}\nRule: {v.name}\n"
             f"Severity: {v.severity}\nDescription: {v.description}\nCode:\n{v.code}"
@@ -141,14 +169,12 @@ Findings:
         return json.loads(_clean(text))
     except json.JSONDecodeError as e:
         return _err(f"JSON parse failed: {e}")
-    except errors.ClientError as e:
-        if "RESOURCE_EXHAUSTED" in str(e):
-            return _err("AI quota exhausted")
-        return _err(f"API Error: {e}")
     except RuntimeError as e:
         return _err(f"Configuration Error: {e}")
     except Exception as e:
-        return _err(f"Unexpected: {e}")
+        if "RESOURCE_EXHAUSTED" in str(e):
+            return _err("AI quota exhausted")
+        return _err(f"AI unavailable: {e}")
 
 
 def _err(msg: str) -> list[dict]:

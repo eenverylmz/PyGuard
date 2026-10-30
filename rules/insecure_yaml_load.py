@@ -1,4 +1,5 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID = "PYG003"
@@ -13,46 +14,33 @@ def _loader_name(expr):
         return expr.id
     return None
 
-def check(node: ast.Call) -> list:
-    findings = []
+def _finding(node, description: str) -> Vulnerability:
+    return Vulnerability(
+        rule_id=RULE_ID,
+        name="Unsafe yaml.load() usage",
+        severity="high",
+        description=description,
+        line=getattr(node, "lineno", 1),
+        cwe="CWE 94",
+        code="",
+    )
 
-    if isinstance(node.func, ast.Attribute):
-        if isinstance(node.func.value, ast.Name) and node.func.value.id == "yaml":
-            func = node.func.attr
+def check(node: ast.Call, ctx=None) -> list:
+    func = resolve_call_name(node, (ctx or {}).get("import_aliases"))
 
-            if func == "safe_load":
-                return findings
+    if func == "yaml.unsafe_load":
+        return [_finding(node, "yaml.unsafe_load() can lead to code execution. Prefer yaml.safe_load().")]
 
-            if func == "load":
-                loader_kw = None
-                for kw in node.keywords:
-                    if kw.arg == "Loader":
-                        loader_kw = kw.value
-                        break
+    if func != "yaml.load":
+        return []
 
-                if loader_kw is None:
-                    findings.append(Vulnerability(
-                        rule_id="PYG003",
-                        name="Unsafe yaml.load() usage",
-                        severity="high",
-                        description="yaml.load() without specifying a safe Loader can lead to code execution. Prefer yaml.safe_load().",
-                        line=getattr(node, "lineno", 1),
-                        cwe="CWE 94",
-                        code="",
-                    ))
-                    return findings
+    loader_kw = next((kw.value for kw in node.keywords if kw.arg == "Loader"), None)
 
-                lname = _loader_name(loader_kw)
+    if loader_kw is None:
+        return [_finding(node, "yaml.load() without specifying a safe Loader can lead to code execution. Prefer yaml.safe_load().")]
 
-                if lname in UNSAFE_LOADERS or lname is None:
-                    findings.append(Vulnerability(
-                        rule_id="PYG003",
-                        name="Unsafe yaml.load() usage",
-                        severity="high",
-                        description="yaml.load() with an unsafe Loader may lead to code execution. Prefer yaml.safe_load().",
-                        line=getattr(node, "lineno", 1),
-                        cwe="CWE 94",
-                        code="",
-                    ))
+    lname = _loader_name(loader_kw)
+    if lname in UNSAFE_LOADERS or lname is None:
+        return [_finding(node, "yaml.load() with an unsafe Loader may lead to code execution. Prefer yaml.safe_load().")]
 
-    return findings
+    return []

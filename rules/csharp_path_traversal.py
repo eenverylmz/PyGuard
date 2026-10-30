@@ -10,6 +10,9 @@ Detects file operations with user-controlled paths:
 tree-sitter node types: invocation_expression, object_creation_expression
 """
 
+import re
+
+from core.csharp_parser import argument_values, is_string_literal
 from core.result import Vulnerability
 
 RULE_ID = "PYG123"
@@ -22,6 +25,9 @@ _DANGEROUS_METHODS = {
     "AppendText", "AppendAllText",
     "Copy", "Move", "Delete", "Exists",
 }
+
+# The method names are generic (Create, Open, Delete), so the receiver must be File/Directory
+_FILE_CALL_RE = re.compile(r"(?:^|\.)((?:File|Directory)\.(\w+))$")
 
 _STREAM_CTORS = {"FileStream", "StreamReader", "StreamWriter"}
 
@@ -37,26 +43,10 @@ def _get_snippet(node, source_bytes: bytes) -> str:
         return ""
 
 
-def _get_member_name(node, source_bytes: bytes) -> str:
-    parts = []
-    for child in node.children:
-        if child.type == "member_access_expression":
-            for sub in child.children:
-                if sub.type == "identifier":
-                    parts.append(source_bytes[sub.start_byte:sub.end_byte].decode("utf8", errors="replace"))
-        elif child.type == "identifier":
-            parts.append(source_bytes[child.start_byte:child.end_byte].decode("utf8", errors="replace"))
-    return ".".join(parts)
-
-
 def _has_non_literal_first_arg(node, source_bytes: bytes) -> bool:
     """Check if the first argument is not a string literal."""
-    for child in node.children:
-        if child.type == "argument_list":
-            for arg in child.children:
-                if arg.type not in ("(", ",", ")"):
-                    return arg.type not in ("string_literal",)
-    return False
+    args = argument_values(node)
+    return bool(args) and not is_string_literal(args[0])
 
 
 def _get_created_type(node, source_bytes: bytes) -> str:
@@ -75,27 +65,26 @@ def check(node, ctx=None) -> list:
     snippet = _get_snippet(node, source_bytes)
 
     if node.type == "invocation_expression":
-        member = _get_member_name(node, source_bytes)
-        for method in _DANGEROUS_METHODS:
-            if member.endswith(method):
-                if _has_non_literal_first_arg(node, source_bytes):
-                    findings.append(Vulnerability(
-                        rule_id=RULE_ID,
-                        name=f"Path traversal: {member}()",
-                        severity="high",
-                        description=(
-                            f"{member}() called with a non-literal path. "
-                            "Validate and sanitize: use Path.GetFullPath(), reject '..' components, "
-                            "and whitelist allowed directories."
-                        ),
-                        line=_get_line(node),
-                        code=snippet,
-                        cwe=CWE,
-                        language="csharp",
-                        confidence=0.85,
-                        file_path="",
-                    ))
-                break
+        function = node.child_by_field_name("function")
+        call = _FILE_CALL_RE.search(_get_snippet(function, source_bytes)) if function else None
+        if call and call.group(2) in _DANGEROUS_METHODS and _has_non_literal_first_arg(node, source_bytes):
+            member = call.group(1)
+            findings.append(Vulnerability(
+                rule_id=RULE_ID,
+                name=f"Path traversal: {member}()",
+                severity="high",
+                description=(
+                    f"{member}() called with a non-literal path. "
+                    "Validate and sanitize: use Path.GetFullPath(), reject '..' components, "
+                    "and whitelist allowed directories."
+                ),
+                line=_get_line(node),
+                code=snippet,
+                cwe=CWE,
+                language="csharp",
+                confidence=0.85,
+                file_path="",
+            ))
 
     elif node.type == "object_creation_expression":
         type_name = _get_created_type(node, source_bytes)

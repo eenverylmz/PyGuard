@@ -1,42 +1,47 @@
-# Environment
+# Environment files and secrets
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
 
-# Python
+# Python bytecode and virtual environments
 __pycache__/
 *.py[cod]
-*.pyo
 venv/
 .venv/
 env/
 
-# Node (vscode_bridge dependencies)
+# Node.js dependencies and compiled extension output
 node_modules/
-package-lock.json
+dist/
+src/*.js
+src/*.js.map
 
-# Output files (generated at runtime)
-output/
+# Packaged VS Code extensions
+*.vsix
+
+# Generated runtime reports
 AI_FINDINGS_JSON/
 AI_FINDINGS_TXT/
+html/pyguard_report.html
 
-# IDE
+# Local databases
+*.sqlite3
+
+# IDE settings
 .vscode/
 .idea/
 
-# OS
+# OS files
 .DS_Store
 Thumbs.db
-
-tests/
-
-
-
-
-
-*.vsix
-package-lock.json
 .directory
 
-# Local notlar / AI talimatları — README.md hariç tüm .md dosyaları
+# Local documentation, except the public README
 *.md
 !README.md
+
+# Tests are local-only for now
+tests/

@@ -58,6 +58,18 @@ def get_col(node) -> int:
     return node.start_point[1]
 
 
+def argument_values(node) -> list:
+    """Argument expressions of a call or object creation, without the `argument` wrappers."""
+    for child in node.children:
+        if child.type == "argument_list":
+            return [a.named_children[-1] if a.type == "argument" else a for a in child.named_children]
+    return []
+
+
+def is_string_literal(node) -> bool:
+    return node.type in ("string_literal", "verbatim_string_literal", "raw_string_literal")
+
+
 def build_findings(node_type, node, source_bytes, rule_id, name,
                     severity, description, cwe="", language="csharp"):
     return [Vulnerability(

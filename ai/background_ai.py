@@ -1,12 +1,8 @@
 import os
 import json
+import sys
 
-try:
-    from ai.explainer import explain_vulnerability  # noqa: F401
-    _AI_AVAILABLE = True
-except Exception:  # google / ollama deps may be missing
-    _AI_AVAILABLE = False
-    explain_vulnerability = None  # type: ignore
+from ai.client import redact_findings
 
 
 def _ensure_dirs() -> None:
@@ -25,16 +21,24 @@ def _next_filename(directory: str, extension: str) -> str:
         i += 1
 
 
-def generate_txt_report(findings) -> None:
+def _explanations(ai_results: list) -> dict:
+    """Map finding position (1-based) to explanation text."""
+    return {
+        r["index"]: "\n".join(filter(None, (r["risk"], r["fix"], r["example"], r["notes"])))
+        for r in ai_results
+    }
+
+
+def generate_txt_report(findings, ai_results: list) -> None:
     if not findings:
         return
     _ensure_dirs()
     path = _next_filename("AI_FINDINGS_TXT", ".txt")
+    explanations = _explanations(ai_results)
     with open(path, "w", encoding="utf-8") as f:
         f.write("PyGuard AI Security Report\n")
         f.write("=" * 40 + "\n\n")
         for idx, v in enumerate(findings, start=1):
-            explanation = (explain_vulnerability(v) if _AI_AVAILABLE else "(AI unavailable)") if explain_vulnerability else "(AI unavailable)"
             f.write(f"{idx}. {v.name}\n")
             f.write(f"   Severity  : {v.severity}\n")
             f.write(f"   Language  : {getattr(v, 'language', None) or 'unknown'}\n")
@@ -44,19 +48,19 @@ def generate_txt_report(findings) -> None:
             f.write(f"   CWE       : {getattr(v, 'cwe', None) or 'N/A'}\n")
             f.write(f"   Description:\n{v.description}\n\n")
             f.write("   AI Explanation:\n")
-            f.write(str(explanation) + "\n")
+            f.write(explanations.get(idx, "(no AI explanation)") + "\n")
             f.write("-" * 40 + "\n\n")
-    print(f"✅ TXT AI report saved to {path}")
+    print(f"✅ TXT AI report saved to {path}", file=sys.stderr)
 
 
-def generate_json_report(findings) -> None:
+def generate_json_report(findings, ai_results: list) -> None:
     if not findings:
         return
     _ensure_dirs()
     path = _next_filename("AI_FINDINGS_JSON", ".json")
+    explanations = _explanations(ai_results)
     report = []
-    for v in findings:
-        explanation = (explain_vulnerability(v) if _AI_AVAILABLE else "(AI unavailable)") if explain_vulnerability else "(AI unavailable)"
+    for idx, v in enumerate(findings, start=1):
         report.append({
             "rule_id": getattr(v, "rule_id", ""),
             "name": v.name,
@@ -67,14 +71,15 @@ def generate_json_report(findings) -> None:
             "cwe": getattr(v, "cwe", None),
             "description": v.description,
             "code": v.code,
-            "ai_explanation": str(explanation),
+            "ai_explanation": explanations.get(idx, "(no AI explanation)"),
         })
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
-    print(f"✅ JSON AI report saved to {path}")
+    print(f"✅ JSON AI report saved to {path}", file=sys.stderr)
 
 
-def generate_ai_reports(findings) -> None:
-    print("[AI] Generating AI reports...\n")
-    generate_txt_report(findings)
-    generate_json_report(findings)
+def generate_ai_reports(findings, ai_results: list) -> None:
+    print("[AI] Generating AI reports...\n", file=sys.stderr)
+    findings = redact_findings(findings)
+    generate_txt_report(findings, ai_results)
+    generate_json_report(findings, ai_results)

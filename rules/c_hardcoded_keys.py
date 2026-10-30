@@ -6,7 +6,7 @@ Detects initialization of arrays/structs with suspicious names
 
 Also detects string assignments to sensitive-named variables.
 
-tree-sitter node type: declaration, init_declarator
+tree-sitter node type: init_declarator
 """
 
 from core.result import Vulnerability
@@ -38,7 +38,7 @@ def _get_declarator_name(node, source_bytes: bytes) -> str:
             if name:
                 return name
         # Direct declarator
-        name = _get_declarator_name(child, source_bytes) if child.named else ""
+        name = _get_declarator_name(child, source_bytes) if child.is_named else ""
         if name:
             return name
     return ""
@@ -74,7 +74,7 @@ def _is_sensitive_name(name: str) -> bool:
 
 def check(node, ctx=None) -> list:
     findings = []
-    if node.type not in ("declaration", "init_declarator"):
+    if node.type != "init_declarator":
         return findings
 
     source_bytes = (ctx or {}).get("source_bytes", b"")
@@ -111,4 +111,4 @@ def check(node, ctx=None) -> list:
     return findings
 
 
-check.__ts_types__ = {"declaration", "init_declarator"}
+check.__ts_types__ = {"init_declarator"}

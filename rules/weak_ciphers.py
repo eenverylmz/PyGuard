@@ -8,7 +8,7 @@ _WEAK_CIPHERS = {
     "IDEA", "SEED", "MD5", "SHA1",
 }
 
-_WEAK_MODES = {"ECB"}
+_WEAK_MODES = {"ECB", "MODE_ECB"}
 
 def check(node: ast.Call, ctx=None) -> list:
     findings = []
@@ -42,28 +42,19 @@ def check(node: ast.Call, ctx=None) -> list:
             ))
             break
 
-    # Check for ECB mode
-    for kw in node.keywords:
-        if kw.arg in ("mode",):
-            if isinstance(kw.value, ast.Attribute) and kw.value.attr in _WEAK_MODES:
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name="ECB mode detected",
-                    severity="medium",
-                    description="ECB mode does not provide semantic security. Use CBC, CTR, or GCM mode.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 327",
-                    code="",
-                ))
-            elif isinstance(kw.value, ast.Name) and kw.value.id in _WEAK_MODES:
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name="ECB mode detected",
-                    severity="medium",
-                    description="ECB mode does not provide semantic security. Use CBC, CTR, or GCM mode.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 327",
-                    code="",
-                ))
+    # Check for ECB mode, as keyword or positional (AES.new(key, AES.MODE_ECB))
+    for value in node.args + [kw.value for kw in node.keywords if kw.arg == "mode"]:
+        mode = value.attr if isinstance(value, ast.Attribute) else getattr(value, "id", "")
+        if mode in _WEAK_MODES:
+            findings.append(Vulnerability(
+                rule_id=RULE_ID,
+                name="ECB mode detected",
+                severity="medium",
+                description="ECB mode does not provide semantic security. Use CBC, CTR, or GCM mode.",
+                line=getattr(node, "lineno", 1),
+                cwe="CWE 327",
+                code="",
+            ))
+            break
 
     return findings

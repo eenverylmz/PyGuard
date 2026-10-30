@@ -11,94 +11,100 @@ Features:
     # pyguard: disable PYG100       — Python variant
 """
 
+import ast
+import io
 import re
+import tokenize
 
 from engine.rule_engine import run_rules, run_ts_rules
 from core.generic_scanner import scan_secrets, scan_injection
 from core.language_parser import parse_source
+from core.result import Vulnerability
 
 # ── Comment suppression ───────────────────────────────────────────────────────
 
+_ID = r'[A-Z][A-Z0-9\-]+\d+'
 _DISABLE_RE = re.compile(
-    r'pyguard:\s*(disable-all|disable-next-line|disable)\s*([A-Z][A-Z0-9\-]+\d+)?',
+    rf'pyguard:\s*(disable-all|disable-next-line|disable)\s*({_ID}(?:\s*,\s*{_ID})*)?',
     re.IGNORECASE,
 )
 
-# Map CWE IDs to all rule IDs that cover that CWE
-_CWE_TO_RULES = {}
+_LINE_COMMENT_RE = re.compile(r'(?:#|//|/\*)\s*pyguard:.*', re.IGNORECASE)
 
-def _build_cwe_map():
-    """Build a map from CWE IDs to rule IDs for CWE-based suppression."""
-    if _CWE_TO_RULES:
-        return
-    import inspect
-    from rules import load_rule_checks
-    _cwe_re = re.compile(r'CWE[-\s]?(\d+)', re.IGNORECASE)
-    for check_fn in load_rule_checks():
-        mod = inspect.getmodule(check_fn)
-        rule_id = getattr(mod, 'RULE_ID', None)
-        if not rule_id:
-            continue
-        # Check explicit CWE attribute
-        cwe = getattr(mod, 'CWE', None)
-        if cwe:
-            cwe_key = cwe.upper().replace(" ", "")
-            _CWE_TO_RULES.setdefault(cwe_key, set()).add(rule_id)
-        # Also scan source for CWE references
+# Rule modules merged into one; the old IDs stay valid in suppression comments.
+_RULE_ALIASES = {
+    "PYG002": "PYG020",  # eval()
+    "PYG008": "PYG020",  # exec()
+    "PYG005": "PYG022",  # pickle
+    "PYG024": "PYG001",  # hardcoded credential
+}
+
+
+def _normalize_cwe(cwe) -> str:
+    digits = re.sub(r'\D', '', cwe or "")
+    return f"CWE-{digits}" if digits else ""
+
+
+def _resolve_rule_id(raw_id: str) -> str:
+    """Map a directive ID to the form findings carry: a current rule ID or CWE-n."""
+    if raw_id.startswith("CWE"):
+        return _normalize_cwe(raw_id)
+    return _RULE_ALIASES.get(raw_id, raw_id)
+
+
+def _iter_comments(source_code: str, lang: str, tree):
+    """Yield (line, text) per comment, so a directive inside a string never counts."""
+    if lang == "python":
         try:
-            src = inspect.getsource(mod)
-        except Exception:
-            continue
-        for match in _cwe_re.finditer(src):
-            cwe_num = match.group(1)
-            cwe_key = f"CWE-{cwe_num}"
-            _CWE_TO_RULES.setdefault(cwe_key, set()).add(rule_id)
+            for tok in tokenize.generate_tokens(io.StringIO(source_code).readline):
+                if tok.type == tokenize.COMMENT:
+                    yield tok.start[0], tok.string
+        except (tokenize.TokenError, SyntaxError):
+            pass  # unparsable file: the comments seen so far still count
+    elif tree is not None:
+        from core.c_parser import walk_tree
+        for node in walk_tree(tree.root_node):
+            if node.type == "comment":
+                yield node.start_point[0] + 1, node.text.decode("utf8", errors="replace")
+    else:
+        # shortcut: a string containing "// pyguard:" still matches, fix needs a real lexer per language
+        for i, line in enumerate(source_code.split("\n"), 1):
+            m = _LINE_COMMENT_RE.search(line)
+            if m:
+                yield i, m.group(0)
 
 
-def _resolve_rule_ids(raw_id: str) -> set:
-    """Resolve a rule ID or CWE ID to a set of matching rule IDs."""
-    _build_cwe_map()
-    # Check if it's a CWE reference
-    if raw_id.startswith("CWE") and not raw_id.startswith("CWE-"):
-        raw_id = raw_id[:3] + "-" + raw_id[3:]
-    cwe_key = raw_id.upper().replace(" ", "")
-    if cwe_key in _CWE_TO_RULES:
-        return _CWE_TO_RULES[cwe_key]
-    return {raw_id}
-
-
-def _parse_disabled_rules(source_code: str, language: str) -> dict:
+def _parse_disabled_rules(source_code: str, language: str, tree=None) -> dict:
     """
     Parse source code for pyguard disable comments.
-    Returns {line_number: set_of_rule_ids} for suppressed rules.
+    Returns {line_number: set_of_ids} for suppressed rule IDs and CWE-n IDs.
     Special key '__all__' suppresses all rules.
     """
+    comments = {}
+    for line, text in _iter_comments(source_code, language, tree):
+        comments.setdefault(line, []).append(text)
+
     disabled = {}
-    lines = source_code.splitlines()
     active_suppressions = set()
 
-    for i, line in enumerate(lines, 1):
-        for match in _DISABLE_RE.finditer(line):
-            command = match.group(1).lower()
-            raw_id = (match.group(2) or "").upper()
+    for i in range(1, source_code.count("\n") + 2):
+        for text in comments.get(i, ()):
+            for match in _DISABLE_RE.finditer(text):
+                command = match.group(1).lower()
 
-            if command == "disable-all":
-                active_suppressions.add("__all__")
-                disabled.setdefault(i, set()).add("__all__")
-                continue
+                if command == "disable-all":
+                    active_suppressions.add("__all__")
+                    continue
 
-            if not raw_id:
-                continue  # malformed, skip
+                if not match.group(2):
+                    continue  # malformed, skip
 
-            rule_ids = _resolve_rule_ids(raw_id)
+                rule_ids = {_resolve_rule_id(r.strip().upper()) for r in match.group(2).split(",")}
 
-            if "next-line" in command:
-                for rid in rule_ids:
-                    disabled.setdefault(i + 1, set()).add(rid)
-            else:
-                active_suppressions.update(rule_ids)
-                for rid in rule_ids:
-                    disabled.setdefault(i, set()).add(rid)
+                if "next-line" in command:
+                    disabled.setdefault(i + 1, set()).update(rule_ids)
+                else:
+                    active_suppressions.update(rule_ids)
 
         if active_suppressions:
             disabled.setdefault(i, set()).update(active_suppressions)
@@ -110,11 +116,12 @@ def _filter_suppressed(findings, disabled_rules: dict):
     """Remove findings suppressed by comment directives."""
     if not disabled_rules:
         return findings
-    return [
-        f for f in findings
-        if f.rule_id not in disabled_rules.get(f.line, set())
-        and "__all__" not in disabled_rules.get(f.line, set())
-    ]
+    kept = []
+    for f in findings:
+        ids = disabled_rules.get(f.line, ())
+        if "__all__" not in ids and f.rule_id not in ids and _normalize_cwe(f.cwe) not in ids:
+            kept.append(f)
+    return kept
 
 
 def _filter_by_confidence(findings, min_confidence: float = 0.0):
@@ -125,54 +132,88 @@ def _filter_by_confidence(findings, min_confidence: float = 0.0):
 
 
 def _deduplicate_findings(findings) -> list:
-    """Remove duplicate findings based on (rule_id, file_path, line, code).
-    Also deduplicates by (CWE, file_path, line) for rules with different IDs but same issue.
+    """Remove duplicates of (rule_id, file_path, line, code).
+    PYG900 is the text-based fallback for secrets, so it yields to any rule that
+    already reported CWE-798 on the same line.
     """
     seen = set()
-    seen_by_cwe_line = set()
+    secret_lines = {
+        (f.file_path, f.line) for f in findings
+        if f.rule_id != "PYG900" and _normalize_cwe(f.cwe) == "CWE-798"
+    }
     unique = []
     for f in findings:
         key = (f.rule_id, f.file_path, f.line, f.code)
-        # Normalize CWE for comparison
-        cwe = (f.cwe or "").upper().replace(" ", "").replace("-", "")
-        cwe_key = (cwe, f.file_path, f.line)
-        
-        if key not in seen and cwe_key not in seen_by_cwe_line:
-            seen.add(key)
-            if cwe:  # Only add CWE key if CWE is present
-                seen_by_cwe_line.add(cwe_key)
-            unique.append(f)
+        if key in seen or (f.rule_id == "PYG900" and (f.file_path, f.line) in secret_lines):
+            continue
+        seen.add(key)
+        unique.append(f)
     return unique
+
+
+def _docstring_lines(tree) -> set:
+    lines = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            lines.update(range(node.lineno, node.end_lineno + 1))
+    return lines
+
+
+def _not_analyzed(result, file_path: str, lang: str) -> Vulnerability:
+    return Vulnerability(
+        rule_id="PYGERR",
+        name="File not analyzed",
+        severity="medium",
+        description=f"Security rules did not run on this {lang} file: {result.error}",
+        line=result.error_line or 1,
+        code="",
+        file_path=file_path,
+        language=lang,
+    )
 
 
 # ── Main analyzer ─────────────────────────────────────────────────────────────
 
+_PARSED_LANGUAGES = ("python", "c", "cpp", "csharp")
+
+
 def analyze_source(source_code: str, file_path: str = "<memory>",
-                 language: str = "python", min_confidence: float = 0.0,
+                 language: str = "", min_confidence: float = 0.0,
                  enable_suppression: bool = True):
     """
     Analyze source code with false positive reduction.
 
+    A file its parser rejects (or whose parser is missing) still gets the
+    text-based scans and always carries an unsuppressible PYGERR finding, so it
+    can never look clean.
+
     Args:
         source_code: Source code to analyze
         file_path: File path (for language detection)
-        language: Explicit language override
+        language: Explicit language override, empty to detect from file_path
         min_confidence: Minimum confidence threshold (0.0 = report all)
         enable_suppression: Enable comment-based suppression
     """
+    if source_code.startswith("\ufeff"):
+        source_code = source_code[1:]
+
     result = parse_source(source_code, file_path, language)
     lang = result.language
-
-    if result.tree is None:
-        return []
+    not_analyzed = lang in _PARSED_LANGUAGES and result.tree is None
 
     # ── Python: AST pipeline ──────────────────────────────────────────────────
-    if lang == "python":
+    if lang == "python" and not not_analyzed:
         findings = run_rules(result.tree, source_code=result.source_code, file_path=file_path)
+        docstrings = _docstring_lines(result.tree)
+        findings.extend(
+            v for v in scan_secrets(result.source_code, file_path=file_path, language=lang)
+            if v.line not in docstrings
+        )
         for v in findings:
             v.language = "python"
     # ── C / C++ / C#: tree-sitter CST pipeline ─────────────────────────────────
-    elif lang in ("c", "cpp", "csharp"):
+    elif lang in ("c", "cpp", "csharp") and not not_analyzed:
         findings = run_ts_rules(
             result.tree,
             source_code=result.source_code,
@@ -184,7 +225,7 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
         for v in findings:
             if not v.language:
                 v.language = lang
-    # ── Other: generic scanner only ───────────────────────────────────────────
+    # ── Other, or a file the parser rejected: generic scanner only ────────────
     else:
         findings = []
         findings.extend(scan_secrets(result.source_code, file_path=file_path, language=lang))
@@ -194,21 +235,24 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
 
     # ── Post-processing: false positive reduction ─────────────────────────────
 
-    # 1. Comment-based suppression
+    # 1. Deduplicate first, so suppressing one rule cannot unmask its PYG900 twin
+    findings = _deduplicate_findings(findings)
+
+    # 2. Comment-based suppression
     if enable_suppression:
-        disabled = _parse_disabled_rules(source_code, lang)
+        disabled = _parse_disabled_rules(source_code, lang, result.tree)
         findings = _filter_suppressed(findings, disabled)
 
-    # 2. Confidence threshold filtering
+    # 3. Confidence threshold filtering
     findings = _filter_by_confidence(findings, min_confidence)
 
-    # 3. Deduplicate findings (same rule, file, line, code)
-    findings = _deduplicate_findings(findings)
+    if not_analyzed:
+        findings.append(_not_analyzed(result, file_path, lang))
 
     return findings
 
 
 def analyze_code(source_code: str, file_path: str = "<memory>",
-                 language: str = "python"):
+                 language: str = ""):
     """Alias for backward compatibility."""
     return analyze_source(source_code, file_path, language)

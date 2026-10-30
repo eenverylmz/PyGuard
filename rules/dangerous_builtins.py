@@ -1,4 +1,5 @@
 import ast
+from core.AST_parser import resolve_call_name
 from core.result import Vulnerability
 
 RULE_ID = "PYG020"
@@ -12,16 +13,15 @@ _DANGEROUS_CALLS = {
 
 def check(node: ast.Call, ctx=None) -> list:
     findings = []
-    if isinstance(node.func, ast.Name):
-        fname = node.func.id
-        if fname in _DANGEROUS_CALLS:
-            findings.append(Vulnerability(
-                rule_id=RULE_ID,
-                name=f"Dangerous function: {fname}()",
-                severity="critical",
-                description=f"{fname}() can execute arbitrary code. Avoid with untrusted input.",
-                line=getattr(node, "lineno", 1),
-                cwe=_DANGEROUS_CALLS[fname],
-                code="",
-            ))
+    fname = resolve_call_name(node, (ctx or {}).get("import_aliases")).removeprefix("builtins.")
+    if fname in _DANGEROUS_CALLS:
+        findings.append(Vulnerability(
+            rule_id=RULE_ID,
+            name=f"Dangerous function: {fname}()",
+            severity="critical",
+            description=f"{fname}() can execute arbitrary code. Avoid with untrusted input.",
+            line=getattr(node, "lineno", 1),
+            cwe=_DANGEROUS_CALLS[fname],
+            code="",
+        ))
     return findings

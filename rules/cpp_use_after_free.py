@@ -14,129 +14,139 @@ from core.result import Vulnerability
 RULE_ID = "PYG111"
 CWE = "CWE-416"
 
+_POINTER_NODES = ("identifier", "field_expression")
+
 
 def _get_line(node) -> int:
     return node.start_point[0] + 1
 
 
-def _get_snippet(node, source_bytes: bytes) -> str:
-    try:
-        return source_bytes[node.start_byte:node.end_byte].decode("utf8", errors="replace").strip()
-    except Exception:
-        return ""
+def _text(node, source_bytes: bytes) -> str:
+    return source_bytes[node.start_byte:node.end_byte].decode("utf8", errors="replace")
 
 
 def _extract_free_arg(node, source_bytes: bytes) -> str:
-    """Get the identifier passed to free()."""
+    """Get the pointer expression passed to free()."""
     for child in node.children:
         if child.type == "argument_list":
             for arg in child.children:
-                if arg.type == "identifier":
-                    return source_bytes[arg.start_byte:arg.end_byte].decode("utf8", errors="replace")
+                if arg.type in _POINTER_NODES:
+                    return _text(arg, source_bytes)
     return ""
 
 
 def _extract_delete_arg(node, source_bytes: bytes) -> str:
-    """Get the identifier from a delete/delete[] expression."""
+    """Get the pointer expression from a delete/delete[] expression."""
     for child in node.children:
-        if child.type == "identifier":
-            return source_bytes[child.start_byte:child.end_byte].decode("utf8", errors="replace")
+        if child.type in _POINTER_NODES:
+            return _text(child, source_bytes)
     return ""
 
 
-def _walk_all_nodes(node):
-    stack = [node]
+def _enclosing_function(node):
+    while node is not None and node.type != "function_definition":
+        node = node.parent
+    return node
+
+
+def _walk_after(root, position: int):
+    """Yield nodes under root in source order, skipping everything before position."""
+    stack = [root]
     while stack:
         n = stack.pop()
-        yield n
-        for i in range(len(n.children) - 1, -1, -1):
-            stack.append(n.children[i])
+        if n.end_byte <= position:
+            continue
+        if n.start_byte >= position:
+            yield n
+        stack.extend(reversed(n.children))
 
 
-def _find_uses_after(root, source_bytes: bytes, var_name: str, free_line: int, language: str) -> list:
-    """Find dangerous uses of var_name after free_line. Report only first occurrence per variable."""
+def _is_deref(n) -> bool:
+    """True when pointer node n is read through, not merely tested or overwritten."""
+    parent = n.parent
+    if parent.type in ("argument_list", "delete_expression"):
+        return True
+    if parent.type == "pointer_expression":
+        return parent.children[0].type == "*"
+    if parent.type in ("subscript_expression", "field_expression"):
+        return parent.child_by_field_name("argument") == n
+    return False
+
+
+def _find_uses_after(free_node, source_bytes: bytes, var_name: str, free_line: int, language: str) -> list:
+    """Find dangerous uses of var_name after the free, up to its next assignment in the same function."""
     results = []
-    seen_uses = set()  # Track unique (line, code) combinations
-    for n in _walk_all_nodes(root):
-        line = n.start_point[0] + 1
-        if line <= free_line:
-            continue
-        if line > free_line + 15:
+    function = _enclosing_function(free_node)
+    if function is None:
+        return results
+
+    reassigned_at = None
+    for n in _walk_after(function, free_node.end_byte):
+        if reassigned_at is not None and n.start_byte >= reassigned_at:
             break
-        try:
-            text = source_bytes[n.start_byte:n.end_byte].decode("utf8", errors="replace")
-        except Exception:
+        if n.type not in _POINTER_NODES or _text(n, source_bytes) != var_name:
             continue
-        if var_name not in text:
+        parent = n.parent
+        if parent.type == "assignment_expression" and parent.child_by_field_name("left") == n:
+            reassigned_at = parent.end_byte  # the right-hand side still sees the freed pointer
             continue
-        # Dangerous patterns: dereference, subscript, member access
-        dangerous = [
-            f"{var_name}[", f"*{var_name}", f"{var_name}->",
-            f"{var_name}.", f"({var_name}", f"{var_name})",
-        ]
-        if any(p in text for p in dangerous):
-            use_key = (line, text.strip())
-            if use_key not in seen_uses:
-                seen_uses.add(use_key)
-                results.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name=f"Potential use-after-free: '{var_name}'",
-                    severity="critical",
-                    description=(
-                        f"Variable '{var_name}' used after being freed at line {free_line}. "
-                        "Set pointer to NULL after free and check before use."
-                    ),
-                    line=line,
-                    code=text.strip(),
-                    cwe=CWE,
-                    language=language,
-                    confidence=0.7,
-                    file_path="",
-                ))
+        if not _is_deref(n):
+            continue
+        use = parent.parent if parent.type == "argument_list" else parent
+        results.append(Vulnerability(
+            rule_id=RULE_ID,
+            name=f"Potential use-after-free: '{var_name}'",
+            severity="critical",
+            description=(
+                f"Variable '{var_name}' used after being freed at line {free_line}. "
+                "Set pointer to NULL after free and check before use."
+            ),
+            line=_get_line(use),
+            col=use.start_point[1],
+            end_line=use.end_point[0] + 1,
+            end_col=use.end_point[1],
+            code=_text(use, source_bytes).strip(),
+            cwe=CWE,
+            language=language,
+            confidence=0.7,
+            file_path="",
+        ))
     return results
 
 
 def check(node, ctx=None) -> list:
-    findings = []
     source_bytes = (ctx or {}).get("source_bytes", b"")
-    tree_root = (ctx or {}).get("_tree_root")
     language = (ctx or {}).get("language", "c")
 
-    if not source_bytes or not tree_root:
-        return findings
-
-    var_name = ""
-    free_line = 0
+    if not source_bytes:
+        return []
 
     if node.type == "call_expression":
         # Check for free()
         callee = ""
         for child in node.children:
             if child.type == "identifier":
-                callee = source_bytes[child.start_byte:child.end_byte].decode("utf8", errors="replace")
+                callee = _text(child, source_bytes)
                 break
             if child.type == "qualified_identifier":
                 for sub in child.children:
                     if sub.type == "identifier":
-                        callee = source_bytes[sub.start_byte:sub.end_byte].decode("utf8", errors="replace")
+                        callee = _text(sub, source_bytes)
                         break
         if callee not in ("free", "_free", "std::free"):
-            return findings
+            return []
         var_name = _extract_free_arg(node, source_bytes)
-        free_line = _get_line(node)
 
     elif node.type == "delete_expression":
         var_name = _extract_delete_arg(node, source_bytes)
-        free_line = _get_line(node)
 
     else:
-        return findings
+        return []
 
     if not var_name:
-        return findings
+        return []
 
-    findings.extend(_find_uses_after(tree_root, source_bytes, var_name, free_line, language))
-    return findings
+    return _find_uses_after(node, source_bytes, var_name, _get_line(node), language)
 
 
 check.__ts_types__ = {"call_expression", "delete_expression"}

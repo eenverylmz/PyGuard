@@ -7,6 +7,8 @@ common sources of buffer overflows.
 tree-sitter node type: call_expression
 """
 
+import re
+
 from core.result import Vulnerability
 
 RULE_ID = "PYG100"
@@ -17,13 +19,21 @@ _UNSAFE_FUNCTIONS = {
     "strcat":    "strcat() does not check buffer bounds. Use strncat() or strlcat().",
     "gets":      "gets() is inherently unsafe (removed in C11). Use fgets() instead.",
     "sprintf":   "sprintf() can overflow the destination buffer. Use snprintf().",
-    "scanf":     "scanf() with %s can overflow. Use fgets() or scanf() with width specifier.",
-    "fscanf":    "fscanf() with %s can overflow. Use width specifier.",
-    "sscanf":    "sscanf() with %s can overflow. Use width specifier.",
     "wcscpy":    "wcscpy() is the wide-char equivalent of strcpy(). Use wcsncpy().",
     "wcscat":    "wcscat() is the wide-char equivalent of strcat(). Use wcsncat().",
     "vsprintf":  "vsprintf() can overflow. Use vsnprintf().",
 }
+
+
+_STRING_NODES = ("string_literal", "concatenated_string", "raw_string_literal")
+
+
+def _copies_literal(node, callee: str) -> bool:
+    """strcpy(buf, "fixed"): the source length is known at compile time."""
+    if callee not in ("strcpy", "wcscpy"):
+        return False
+    args = node.child_by_field_name("arguments")
+    return args is not None and len(args.named_children) == 2 and args.named_children[1].type in _STRING_NODES
 
 
 def _extract_callee(node, source_bytes: bytes) -> str:
@@ -78,7 +88,7 @@ def check(node, ctx=None) -> list:
         return findings
 
     # Direct match for unsafe functions
-    if callee in _UNSAFE_FUNCTIONS:
+    if callee in _UNSAFE_FUNCTIONS and not _copies_literal(node, callee):
         findings.append(Vulnerability(
             rule_id=RULE_ID,
             name=f"Buffer overflow: {callee}()",
@@ -95,20 +105,19 @@ def check(node, ctx=None) -> list:
     # scanf with unbounded %s
     if callee in ("scanf", "fscanf", "sscanf"):
         snippet = _get_snippet(node, source_bytes)
-        if "%s" in snippet and not any(w in snippet for w in ["%10s", "%256s", "%*s", "%9s"]):
-            if not findings:
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name=f"Buffer overflow: {callee}() with unbounded %s",
-                    severity="critical",
-                    description=f"{callee}() uses %s without width limit.",
-                    line=_get_line(node),
-                    code=snippet,
-                    cwe=CWE,
-                    language="c",
-                    confidence=0.8,
-                    file_path="",
-                ))
+        if re.search(r"(?<!%)%s", snippet):
+            findings.append(Vulnerability(
+                rule_id=RULE_ID,
+                name=f"Buffer overflow: {callee}() with unbounded %s",
+                severity="critical",
+                description=f"{callee}() uses %s without width limit. Use a width specifier or fgets().",
+                line=_get_line(node),
+                code=snippet,
+                cwe=CWE,
+                language="c",
+                confidence=0.8,
+                file_path="",
+            ))
 
     return findings
 

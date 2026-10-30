@@ -11,11 +11,11 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 ## Features
 
 - **AST-based analysis** — structural code analysis, not text scanning
-- **26 built-in vulnerability rules** — covering OWASP Top 10 and CWEs
+- **39 built-in vulnerability rules** (22 Python, 17 C/C++/C#) plus 2 pattern scanners — covering OWASP Top 10 and CWEs
 - **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
 - **Modular rule engine** — add custom rules as standalone `.py` files
 - **AI explanations** — Gemini (cloud) or Ollama (local) powered remediation suggestions
-- **Multi-language support** — Python (AST) + JS, Java, Go, PHP, Rust (pattern-based)
+- **Multi-language support** — Python (AST), C/C++/C# (tree-sitter) + JS, Java, Go, PHP, Rust (pattern-based)
 - **VS Code extension** — real-time scanning with sidebar panel and Problems pane
 - **Persistent bridge** — zero startup overhead after first activation
 - **Debounced auto-scan** — 400ms debounce prevents rapid re-analysis storms
@@ -48,7 +48,10 @@ python cli.py path/to/project/
 # JSON output
 python cli.py path/to/your_file.py --json
 
-# With AI explanations (uses provider from PYGUARD_AI_PROVIDER env var)
+# HTML report (written to html/pyguard_report.html)
+python cli.py path/to/your_file.py --html
+
+# With AI explanations (uses provider from PYGUARD_AI_PROVIDER env var, default ollama)
 python cli.py path/to/your_file.py --ai
 
 # Force Ollama
@@ -57,6 +60,8 @@ PYGUARD_AI_PROVIDER=ollama python cli.py path/to/your_file.py --ai
 # Force Gemini
 PYGUARD_AI_PROVIDER=gemini python cli.py path/to/your_file.py --ai
 ```
+
+**Exit codes:** `0` clean, `1` findings, `2` tool error or a file that could not be analyzed.
 
 ---
 
@@ -93,40 +98,60 @@ Environment variables:
 
 ---
 
-## Detected Vulnerability Classes (26 Rules)
+## Detected Vulnerability Classes (39 Rules)
 
 ### Python Rules (AST)
 
 | # | ID | Name | Severity | CWE |
 |---|---|---|---|---|
-| 1 | PYG002 | `eval()` usage | Critical | CWE-94 |
+| 1 | PYG001 | Hardcoded credential | High | CWE-798 |
 | 2 | PYG003 | Unsafe `yaml.load()` | High | CWE-94 |
 | 3 | PYG004 | Unsafe subprocess `shell=True` | High | CWE-78 |
-| 4 | PYG005 | Insecure pickle deserialization | Critical | CWE-502 |
-| 5 | PYG006 | Weak crypto hash (MD5/SHA1) | Medium | CWE-328 |
-| 6 | PYG007 | Insecure random | Medium | CWE-338 |
-| 7 | PYG008 | Bare except clause | Low | CWE-703 |
-| 8 | PYG009 | Unsafe `os.system()` | High | CWE-78 |
-| 9 | PYG010 | Unsafe subprocess shell | High | CWE-78 |
-| 10 | PYG011 | Unsafe builtins (`compile`, `globals`) | Medium | CWE-94 |
-| 11 | PYG012 | SQL Injection (Python) | Critical | CWE-89 |
-| 12 | PYG013 | Path Traversal | High | CWE-22 |
-| 13 | PYG014 | SSRF | High | CWE-918 |
-| 14 | PYG015 | XXE Injection | High | CWE-611 |
-| 15 | PYG016 | Insecure JWT | Critical | CWE-347 |
-| 16 | PYG020 | Dangerous builtins (`eval`/`exec`/`__import__`) | Critical | CWE-94 |
-| 17 | PYG021 | SQL Injection (f-string / dynamic) | Critical | CWE-89 |
-| 18 | PYG022 | Unsafe deserialization (pickle) | Critical | CWE-502 |
-| 19 | PYG023 | Server-Side Template Injection | Critical | CWE-1336 |
-| 20 | PYG024 | Hardcoded credential | High | CWE-798 |
-| 21 | PYG025 | SSL/TLS verification disabled | High | CWE-295 |
-| 22 | PYG026 | Unsafe `os.popen()` | High | CWE-78 |
-| 23 | PYG027 | Weak ciphers (DES/RC4/ECB) | High | CWE-327 |
-| 24 | PYG028 | Misc security (input/temp/mktemp) | Medium | CWE-20/338/377 |
-| 25 | PYG029 | Open redirect / header injection | Medium | CWE-601/113/614 |
-| 26 | PYG030 | Deprecated module (`crypt`/`imp`) | Low | CWE-477 |
+| 4 | PYG006 | Insecure random | Medium | CWE-338 |
+| 5 | PYG007 | Bare except clause | Low | CWE-703 |
+| 6 | PYG009 | Unsafe `os.system()` | High | CWE-78 |
+| 7 | PYG010 | Weak crypto hash (MD5/SHA1) | Medium | CWE-328 |
+| 8 | PYG011 | Unsafe builtins (`globals`, `locals`) | Medium | CWE-94 |
+| 9 | PYG013 | Path Traversal | High | CWE-22 |
+| 10 | PYG014 | SSRF | High | CWE-918 |
+| 11 | PYG015 | XXE Injection | High | CWE-611 |
+| 12 | PYG016 | Insecure JWT | Critical | CWE-347 |
+| 13 | PYG020 | Dangerous builtins (`eval`/`exec`/`compile`/`__import__`) | Critical | CWE-94 |
+| 14 | PYG021 | SQL Injection (f-string / dynamic) | Critical | CWE-89 |
+| 15 | PYG022 | Unsafe deserialization (pickle) | Critical | CWE-502 |
+| 16 | PYG023 | Server-Side Template Injection | Critical | CWE-1336 |
+| 17 | PYG025 | SSL/TLS verification disabled | High | CWE-295 |
+| 18 | PYG026 | Unsafe `os.popen()` | High | CWE-78 |
+| 19 | PYG027 | Weak ciphers (DES/RC4/ECB) | High | CWE-327 |
+| 20 | PYG028 | Misc security (input/mktemp/urlretrieve) | Medium | CWE-20/377/918 |
+| 21 | PYG029 | Open redirect / header injection | Medium | CWE-601/113/614 |
+| 22 | PYG030 | Deprecated module (`crypt`/`imp`) | Low | CWE-477 |
 
-### Pattern-based (Python + JS + Java + Go + PHP + Rust)
+Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 into PYG001. The old IDs still work in `pyguard: disable` comments.
+
+### C / C++ / C# Rules (tree-sitter)
+
+| # | ID | Language | Name | Severity | CWE |
+|---|---|---|---|---|---|
+| 23 | PYG100 | C/C++ | Buffer overflow | Critical | CWE-120 |
+| 24 | PYG101 | C/C++ | Command injection | Critical | CWE-78 |
+| 25 | PYG102 | C/C++ | Format string | High | CWE-134 |
+| 26 | PYG103 | C/C++ | Insecure crypto | High | CWE-327 |
+| 27 | PYG104 | C/C++ | Integer overflow in allocation | High | CWE-190 |
+| 28 | PYG105 | C/C++ | Hardcoded key / credential | High | CWE-798 |
+| 29 | PYG110 | C++ | Unsafe cast | High | CWE-704/843 |
+| 30 | PYG111 | C/C++ | Use-after-free | Critical | CWE-416 |
+| 31 | PYG112 | C/C++ | Insecure random | Medium | CWE-330 |
+| 32 | PYG113 | C/C++ | Path traversal | High | CWE-22 |
+| 33 | PYG120 | C# | SQL Injection | Critical | CWE-89 |
+| 34 | PYG121 | C# | XSS | High | CWE-79 |
+| 35 | PYG122 | C# | Insecure deserialization | Critical | CWE-502 |
+| 36 | PYG123 | C# | Path traversal | High | CWE-22 |
+| 37 | PYG124 | C# | XXE | High | CWE-611 |
+| 38 | PYG125 | C# | Command injection | Critical | CWE-78 |
+| 39 | PYG126 | C# | Hardcoded secrets | High | CWE-798 |
+
+### Pattern-based (all languages for PYG900; JS, Java, Go, PHP, Rust for PYG950)
 
 | ID | Detects |
 |---|---|
@@ -159,6 +184,8 @@ Environment variables:
 | `pyguard.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
 | `pyguard.geminiModel` | `models/gemini-2.5-flash-lite` | Gemini model name |
 
+`pyguard.pythonPath`, `pyguard.ollamaUrl` and `pyguard.aiProvider` are machine-scoped: set them in user settings, a workspace cannot override them.
+
 ---
 
 ## Architecture
@@ -179,7 +206,7 @@ Python Engine
   core/AST_parser.py     → import alias collection, call resolution
   core/generic_scanner.py → regex-based secret/injection scanning
   engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
-  rules/                  → 26 security rule modules (PYG002–PYG030)
+  rules/                  → 39 security rule modules (PYG001–PYG126)
   rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
   ai/client.py           → unified AI provider router (Ollama + Gemini)
   ai/ollama_client.py    → local LLM inference via Ollama
@@ -196,7 +223,7 @@ Drop a `.py` file in `rules/` — PyGuard picks it up automatically:
 import ast
 from core.result import Vulnerability
 
-RULE_ID = "PYG100"
+RULE_ID = "PYG031"
 
 def check(node: ast.Call, ctx=None) -> list:
     findings = []
@@ -279,11 +306,11 @@ PyGuard/
 │   └── result.py           # Vulnerability dataclass
 ├── engine/                 # Rule engine
 │   └── rule_engine.py      # Node-type dispatch, ctx injection
-├── rules/                  # 26 security rules + auto-generator
+├── rules/                  # 39 security rules + auto-generator
 │   ├── unsafe_os_system.py
 │   ├── sql_injection.py
 │   ├── auto_rule_generator.py
-│   └── ... (24 more)
+│   └── ... (37 more)
 ├── samples/                # Test files for all languages
 ├── assets/                 # Extension icons
 ├── cli.py                  # CLI entry point

@@ -10,6 +10,7 @@ Detects process execution with user-controlled arguments:
 tree-sitter node types: invocation_expression, object_creation_expression
 """
 
+from core.csharp_parser import argument_values, is_string_literal
 from core.result import Vulnerability
 
 RULE_ID = "PYG125"
@@ -27,27 +28,9 @@ def _get_snippet(node, source_bytes: bytes) -> str:
         return ""
 
 
-def _get_member_name(node, source_bytes: bytes) -> str:
-    parts = []
-    for child in node.children:
-        if child.type == "member_access_expression":
-            for sub in child.children:
-                if sub.type == "identifier":
-                    parts.append(source_bytes[sub.start_byte:sub.end_byte].decode("utf8", errors="replace"))
-        elif child.type == "identifier":
-            parts.append(source_bytes[child.start_byte:child.end_byte].decode("utf8", errors="replace"))
-    return ".".join(parts)
-
-
 def _has_dynamic_arg(node, source_bytes: bytes) -> bool:
     """Check if any argument is not a string literal."""
-    for child in node.children:
-        if child.type == "argument_list":
-            for arg in child.children:
-                if arg.type not in ("(", ",", ")"):
-                    if arg.type not in ("string_literal",):
-                        return True
-    return False
+    return not all(is_string_literal(a) for a in argument_values(node))
 
 
 def check(node, ctx=None) -> list:

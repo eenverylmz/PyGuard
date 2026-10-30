@@ -10,6 +10,7 @@ Detects output of user-controlled data without encoding:
 tree-sitter node type: invocation_expression
 """
 
+from core.csharp_parser import argument_values, is_string_literal
 from core.result import Vulnerability
 
 RULE_ID = "PYG121"
@@ -53,16 +54,15 @@ def _get_member_name(node, source_bytes: bytes) -> str:
     return ""
 
 
+def _is_encoded(arg, source_bytes: bytes) -> bool:
+    """HttpUtility.HtmlEncode(x), Html.Encode(x), WebUtility.HtmlEncode(x)..."""
+    function = arg.child_by_field_name("function") if arg.type == "invocation_expression" else None
+    return function is not None and _get_snippet(function, source_bytes).endswith("Encode")
+
+
 def _has_dynamic_arg(node, source_bytes: bytes) -> bool:
-    """Check if any argument is a variable (not a string literal)."""
-    for child in node.children:
-        if child.type == "argument_list":
-            for arg in child.children:
-                if arg.type not in ("(", ",", ")"):
-                    # If the argument is not a string literal, it's dynamic
-                    if arg.type not in ("string_literal",):
-                        return True
-    return False
+    """Check if any argument reaches the output neither literal nor encoded."""
+    return not all(is_string_literal(a) or _is_encoded(a, source_bytes) for a in argument_values(node))
 
 
 def check(node, ctx=None) -> list:

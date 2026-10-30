@@ -10,10 +10,16 @@ tree-sitter node types: assignment_expression, object_creation_expression,
                         invocation_expression
 """
 
+import re
+
+from core.csharp_parser import argument_values, is_string_literal
 from core.result import Vulnerability
 
 RULE_ID = "PYG124"
 CWE = "CWE-611"
+
+_METHOD_NODES = ("method_declaration", "constructor_declaration", "local_function_statement")
+_HARDENED_RE = re.compile(r"DtdProcessing\.Prohibit|XmlResolver\s*=\s*null")
 
 
 def _get_line(node) -> int:
@@ -54,13 +60,14 @@ def _get_member_name(node, source_bytes: bytes) -> str:
 
 def _has_non_literal_arg(node, source_bytes: bytes) -> bool:
     """Check if any argument is not a string literal."""
-    for child in node.children:
-        if child.type == "argument_list":
-            for arg in child.children:
-                if arg.type not in ("(", ",", ")"):
-                    if arg.type not in ("string_literal",):
-                        return True
-    return False
+    return not all(is_string_literal(a) for a in argument_values(node))
+
+
+def _hardened_in_scope(node, source_bytes: bytes) -> bool:
+    """True when the enclosing method turns off DTD processing or the resolver."""
+    while node.parent is not None and node.type not in _METHOD_NODES:
+        node = node.parent
+    return bool(_HARDENED_RE.search(_get_snippet(node, source_bytes)))
 
 
 def check(node, ctx=None) -> list:
@@ -118,7 +125,7 @@ def check(node, ctx=None) -> list:
         member = _get_member_name(node, source_bytes)
         # Check: doc.LoadXml(xml), doc.Load(xml) with dynamic input
         if member.endswith("Load") or member.endswith("LoadXml"):
-            if _has_non_literal_arg(node, source_bytes):
+            if _has_non_literal_arg(node, source_bytes) and not _hardened_in_scope(node, source_bytes):
                 findings.append(Vulnerability(
                     rule_id=RULE_ID,
                     name=f"XXE: {member}() with dynamic input",

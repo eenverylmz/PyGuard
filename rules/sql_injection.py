@@ -1,101 +1,113 @@
 import ast
+import re
 from core.result import Vulnerability
-from core.AST_parser import resolve_call_name
 
 RULE_ID = "PYG021"
 
-# Common SQL execution methods that accept raw strings
-_SQL_METHODS = {
-    "cursor.execute",
-    "cursor.executemany",
-    "cursor.executescript",
-    "connection.execute",
-    "db.execute",
-    "session.execute",
-    "engine.execute",
-}
+# Methods that accept raw SQL strings
+_SQL_METHODS = {"execute", "executemany", "executescript"}
 
-_SUSPICIOUS_NAMES = {
-    "query", "sql", "q", "raw", "statement", "stmt",
-    "user_input", "input", "data", "param", "params",
-    "request", "args", "kwargs", "payload",
-}
+# A receiver with one of these names counts as a database handle without further evidence
+_SQL_RECEIVERS = {"cursor", "cur", "conn", "connection", "db", "session", "engine"}
 
-def _is_dynamic(arg: ast.expr) -> bool:
-    if isinstance(arg, ast.Constant):
-        return False
-    if isinstance(arg, ast.Name):
-        return any(s in arg.id.lower() for s in _SUSPICIOUS_NAMES)
-    if isinstance(arg, ast.JoinedStr):
+_SQL_KEYWORD_RE = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|DROP|UNION|CREATE|ALTER)\b", re.IGNORECASE)
+
+def _is_static(expr: ast.expr) -> bool:
+    """True when a string expression has no runtime input in it."""
+    if isinstance(expr, ast.Constant):
         return True
-    if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
-        return True
-    if isinstance(arg, ast.Call):
-        return True
-    if isinstance(arg, ast.Subscript):
-        return True
+    if isinstance(expr, ast.BinOp):
+        return _is_static(expr.left) and _is_static(expr.right)
+    if isinstance(expr, ast.JoinedStr):
+        return not any(isinstance(v, ast.FormattedValue) for v in expr.values)
     return False
 
-def _looks_like_sql_string(s: str) -> bool:
-    s = s.strip().upper()
-    return any(kw in s for kw in ("SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "UNION", "CREATE", "ALTER"))
+def _receiver_name(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Call):
+        return _receiver_name(expr.func)
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    return expr.id if isinstance(expr, ast.Name) else ""
+
+def _enclosing_scope(node: ast.AST, tree: ast.AST) -> ast.AST:
+    scope = tree
+    for n in ast.walk(tree):
+        if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.lineno <= node.lineno <= n.end_lineno
+                and n.lineno >= getattr(scope, "lineno", 0)):
+            scope = n
+    return scope
+
+def _last_assignment(name: str, node: ast.Call, tree: ast.AST):
+    """Return the value last assigned to `name` before `node` in the same scope."""
+    latest, value = 0, None
+    for n in ast.walk(_enclosing_scope(node, tree)):
+        if isinstance(n, ast.Assign):
+            targets = n.targets
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign)):
+            targets = [n.target]
+        else:
+            continue
+        if (latest < n.lineno <= node.lineno and n.value is not None
+                and any(isinstance(t, ast.Name) and t.id == name for t in targets)):
+            # "q += ' LIMIT 1'" adds no input, so what q held before still decides
+            if isinstance(n, ast.AugAssign):
+                if not _is_static(n.value):
+                    latest, value = n.lineno, ast.copy_location(ast.BinOp(n.target, n.op, n.value), n)
+            else:
+                latest, value = n.lineno, n.value
+    return value
+
+def _finding(node: ast.Call, name: str, severity: str, description: str) -> Vulnerability:
+    return Vulnerability(
+        rule_id=RULE_ID,
+        name=name,
+        severity=severity,
+        description=description,
+        line=getattr(node, "lineno", 1),
+        cwe="CWE 89",
+        code="",
+    )
 
 def check(node: ast.Call, ctx=None) -> list:
-    findings = []
     ctx = ctx or {}
-    aliases = ctx.get("import_aliases", {})
+    func = node.func
 
-    call_name = resolve_call_name(node, aliases)
-
-    if call_name not in _SQL_METHODS:
-        # Also check raw function calls like execute(query, ...)
-        if not (isinstance(node.func, ast.Name) and node.func.id == "execute"):
-            return findings
+    if isinstance(func, ast.Attribute):
+        if func.attr not in _SQL_METHODS:
+            return []
+        known_db = bool(_SQL_RECEIVERS & set(_receiver_name(func.value).lower().split("_")))
+    elif isinstance(func, ast.Name) and func.id == "execute":
+        known_db = False
+    else:
+        return []
 
     if not node.args:
-        return findings
+        return []
 
-    first_arg = node.args[0]
+    query = node.args[0]
+    if isinstance(query, ast.Name) and "tree" in ctx:
+        query = _last_assignment(query.id, node, ctx["tree"]) or query
 
-    # Check if it's a formatted string or dynamic input
-    if isinstance(first_arg, ast.JoinedStr):
-        findings.append(Vulnerability(
-            rule_id=RULE_ID,
-            name="SQL Injection via f-string",
-            severity="critical",
-            description="SQL query built with f-string interpolation allow SQL injection. Use parameterized queries.",
-            line=getattr(node, "lineno", 1),
-            cwe="CWE 89",
-            code="",
-        ))
-    elif isinstance(first_arg, ast.BinOp):
-        findings.append(Vulnerability(
-            rule_id=RULE_ID,
-            name="SQL Injection via string concatenation",
-            severity="critical",
-            description="SQL query built with string concatenation allows SQL injection. Use parameterized queries.",
-            line=getattr(node, "lineno", 1),
-            cwe="CWE 89",
-            code="",
-        ))
-    elif _is_dynamic(first_arg):
-        # Check if it looks like a SQL string
-        src = ctx.get("source_code", "")
-        if src:
-            seg = ""
-            try:
-                seg = ast.get_source_segment(src, node) or ""
-            except Exception:
-                pass
-            if _looks_like_sql_string(seg):
-                findings.append(Vulnerability(
-                    rule_id=RULE_ID,
-                    name="Potential SQL Injection",
-                    severity="high",
-                    description="SQL query with dynamic input detected. Ensure parameterized queries are used.",
-                    line=getattr(node, "lineno", 1),
-                    cwe="CWE 89",
-                    code="",
-                ))
+    if _is_static(query):
+        return []
 
-    return findings
+    try:
+        segment = ast.get_source_segment(ctx.get("source_code", ""), query) or ""
+    except Exception:
+        segment = ""
+    looks_sql = bool(_SQL_KEYWORD_RE.search(segment))
+
+    if known_db or looks_sql:
+        if isinstance(query, ast.JoinedStr):
+            return [_finding(node, "SQL Injection via f-string", "critical",
+                             "SQL query built with f-string interpolation allow SQL injection. Use parameterized queries.")]
+        if isinstance(query, ast.BinOp):
+            return [_finding(node, "SQL Injection via string concatenation", "critical",
+                             "SQL query built with string concatenation allows SQL injection. Use parameterized queries.")]
+
+    if looks_sql and isinstance(query, (ast.Call, ast.Subscript)):
+        return [_finding(node, "Potential SQL Injection", "high",
+                         "SQL query with dynamic input detected. Ensure parameterized queries are used.")]
+
+    return []

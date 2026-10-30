@@ -17,6 +17,7 @@ class ParseResult:
     source_bytes: bytes         # raw source as bytes
     source_code: str            # raw source as str
     error: Optional[str] = None
+    error_line: Optional[int] = None
 
 
 # ── Extension-to-language mapping ──────────────────────────────────────────────
@@ -31,6 +32,17 @@ EXT_MAP = {
     ".hpp":  "cpp",
     ".hxx":  "cpp",
     ".cs":   "csharp",
+    ".js":   "javascript",
+    ".mjs":  "javascript",
+    ".cjs":  "javascript",
+    ".jsx":  "javascript",
+    ".ts":   "javascript",
+    ".tsx":  "javascript",
+    ".java": "java",
+    ".php":  "php",
+    ".phtml": "php",
+    ".go":   "go",
+    ".rs":   "rust",
 }
 
 # Aliases accepted from the language field in the bridge request
@@ -46,7 +58,21 @@ LANG_ALIASES = {
     "csharp":  "csharp",
     "c#":      "csharp",
     "cs":      "csharp",
+    "javascript":      "javascript",
+    "js":              "javascript",
+    "node":            "javascript",
+    "nodejs":          "javascript",
+    "javascriptreact": "javascript",
+    "typescript":      "javascript",
+    "typescriptreact": "javascript",
+    "java":    "java",
+    "php":     "php",
+    "go":      "go",
+    "rust":    "rust",
 }
+
+
+_NO_PARSER = "parser unavailable (is {} installed? pip install -r requirements.txt)"
 
 
 def _detect_language(file_path: str, language: str) -> str:
@@ -70,6 +96,10 @@ def _detect_language(file_path: str, language: str) -> str:
     if language.lower().strip() in ("c", "h"):
         return "c"
 
+    # Extensionless scripts and in-memory snippets are assumed to be Python;
+    # anything else must not reach the Python parser.
+    if ext or language.lower().strip() == "generic":
+        return "generic"
     return "python"
 
 
@@ -91,6 +121,7 @@ def parse_source(source_code: str, file_path: str = "<memory>",
             source_bytes=source_bytes,
             source_code=source_code,
             error=res.error,
+            error_line=res.error_line,
         )
 
     if lang == "c":
@@ -101,7 +132,7 @@ def parse_source(source_code: str, file_path: str = "<memory>",
             tree=tree,
             source_bytes=source_bytes,
             source_code=source_code,
-            error=None if tree else "C parse failed",
+            error=None if tree else _NO_PARSER.format("tree-sitter-c"),
         )
 
     if lang == "cpp":
@@ -112,7 +143,7 @@ def parse_source(source_code: str, file_path: str = "<memory>",
             tree=tree,
             source_bytes=source_bytes,
             source_code=source_code,
-            error=None if tree else "C++ parse failed",
+            error=None if tree else _NO_PARSER.format("tree-sitter-cpp"),
         )
 
     if lang == "csharp":
@@ -123,16 +154,8 @@ def parse_source(source_code: str, file_path: str = "<memory>",
             tree=tree,
             source_bytes=source_bytes,
             source_code=source_code,
-            error=None if tree else "C# parse failed",
+            error=None if tree else _NO_PARSER.format("tree-sitter-c-sharp"),
         )
 
-    # Unknown language — try Python as fallback
-    from core.AST_parser import safe_parse
-    res = safe_parse(source_code, filename=file_path)
-    return ParseResult(
-        language="python",
-        tree=res.tree,
-        source_bytes=source_bytes,
-        source_code=source_code,
-        error=res.error,
-    )
+    # No parser for this language: the generic scanners work on the raw text.
+    return ParseResult(language=lang, tree=None, source_bytes=source_bytes, source_code=source_code)

@@ -5,13 +5,19 @@ from core.result import Vulnerability
 RULE_SECRET = "PYG900"
 RULE_INJECTION = "PYG950"
 
-SUSPICIOUS_KEYWORDS = (
-    "password", "passwd", "pwd",
-    "secret", "token", "apikey", "api_key",
-    "access_token", "refresh_token",
-    "client_secret", "private_key",
-    "authorization", "bearer", "auth"
-)
+# Matched against whole name tokens, so "monkey" or "author" never count.
+_SECRET_WORDS = {"pwd", "pass", "auth", "bearer", "authorization"}
+_SECRET_SUFFIXES = ("password", "passwd", "secret", "token", "apikey")
+_SECRET_KEY_NAMES = ("apikey", "privatekey", "secretkey", "accesskey", "encryptionkey", "signingkey")
+
+_PLACEHOLDERS = {
+    "none", "null", "xxx", "...", "changeme", "example", "your_key_here",
+    "todo", "placeholder", "secret", "<password>", "{password}",
+}
+
+_URL_RE = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+_ENCODED_RE = re.compile(r"[A-Za-z0-9+/=_.\-]+")  # the alphabet of real tokens; rules out code and prose
+_URL_USERINFO_RE = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
 
 TOKEN_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -20,7 +26,7 @@ TOKEN_PATTERNS = [
     re.compile(r"\beyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}\b"),
 ]
 
-ASSIGN_RE = re.compile(r"(?i)\b([A-Za-z_][A-Za-z0-9_]*)\b\s*[:=]\s*([\"'])(.+?)\2")
+ASSIGN_RE = re.compile(r"(?i)\b([A-Za-z_][A-Za-z0-9_]*)\b[\"']?\s*[:=]\s*([\"'])(.+?)\2")
 
 LANG_ALIASES = {
     "js": "javascript",
@@ -89,15 +95,40 @@ def shannon_entropy(s: str) -> float:
         ent -= p * math.log2(p)
     return ent
 
-def looks_suspicious_name(name: str) -> bool:
-    n = name.lower()
-    return any(k in n for k in SUSPICIOUS_KEYWORDS)
+def _name_tokens(name: str) -> list[str]:
+    return re.findall(r"[a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower())
+
+def looks_suspicious_name(name: str, bare_key: bool = False) -> bool:
+    tokens = _name_tokens(name)
+    compact = "".join(tokens)
+    return (any(k in compact for k in _SECRET_KEY_NAMES)
+            or any(t in _SECRET_WORDS or t.endswith(_SECRET_SUFFIXES) for t in tokens)
+            or (bare_key and "key" in tokens))
+
+def is_secret_value(value: str, name: str, bare_key: bool = False) -> bool:
+    """Decide whether a string assigned to `name` is a hardcoded secret."""
+    v = value.strip()
+    named = looks_suspicious_name(name, bare_key)
+    if len(v) < (4 if named else 8):
+        return False
+    if any(pat.search(v) for pat in TOKEN_PATTERNS) or _URL_USERINFO_RE.search(v):
+        return True
+    if v.lower() in _PLACEHOLDERS or v.startswith(("${", "{", "%{", "<{")) or _URL_RE.match(v):
+        return False
+    if " " in v:
+        # Prose such as PASSWORD_HELP_TEXT, unless the name itself ends in the secret word
+        return looks_suspicious_name("".join(_name_tokens(name)[-1:]), bare_key)
+    return named or (len(v) >= 20 and _ENCODED_RE.fullmatch(v) is not None and shannon_entropy(v) >= 4.0)
 
 def normalize_language(language: str) -> str:
     if not language:
         return "generic"
     l = language.lower()
     return LANG_ALIASES.get(l, l)
+
+def _byte_col(line: str, index: int) -> int:
+    """Columns are UTF-8 bytes everywhere, matching Python AST and tree-sitter."""
+    return len(line[:index].encode("utf-8", errors="replace"))
 
 def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = "generic"):
     findings = []
@@ -112,7 +143,7 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
 
         # 1) Token pattern detection
         for pat in TOKEN_PATTERNS:
-            m = pat.search(raw)
+            m = pat.search(line)
             if not m:
                 continue
 
@@ -128,9 +159,9 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
                         line=i,
                         code=raw,
                         file_path=file_path,
-                        col=m.start(),
+                        col=_byte_col(line, m.start()),
                         end_line=i,
-                        end_col=m.end(),
+                        end_col=_byte_col(line, m.end()),
                         confidence=0.9,
                         cwe="CWE-798",
                     )
@@ -138,7 +169,7 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
             break
 
         # 2) Assignment heuristic detection
-        m2 = ASSIGN_RE.search(raw)
+        m2 = ASSIGN_RE.search(line)
         if not m2:
             continue
 
@@ -149,10 +180,8 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
             continue
 
         suspicious_by_name = looks_suspicious_name(var_name)
-        ent = shannon_entropy(value)
-        suspicious_by_entropy = len(value) >= 20 and ent >= 3.6
 
-        if suspicious_by_name or suspicious_by_entropy:
+        if is_secret_value(value, var_name):
             start = m2.start(3)
             end = m2.end(3)
             key = (i, start, end)
@@ -170,9 +199,9 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
                     line=i,
                     code=raw,
                     file_path=file_path,
-                    col=start,
+                    col=_byte_col(line, start),
                     end_line=i,
-                    end_col=end,
+                    end_col=_byte_col(line, end),
                     confidence=conf,
                     cwe="CWE-798",
                 )
@@ -204,9 +233,9 @@ def scan_injection(source_code: str, file_path: str = "<memory>", language: str 
                     line=i,
                     code=raw.strip(),
                     file_path=file_path,
-                    col=m.start(),
+                    col=_byte_col(line, m.start()),
                     end_line=i,
-                    end_col=m.end(),
+                    end_col=_byte_col(line, m.end()),
                     confidence=0.7,
                 )
             )
