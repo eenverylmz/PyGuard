@@ -1,10 +1,10 @@
 """
 PyGuard AI Client
 -----------------
-Unified AI backend: Gemini (cloud) or Ollama (local).
+Unified AI backend: Ollama (local), Gemini or OpenRouter (cloud).
 
 Provider is selected via environment variable:
-    PYGUARD_AI_PROVIDER=ollama|gemini   (default: ollama)
+    PYGUARD_AI_PROVIDER=ollama|gemini|openrouter   (default: ollama)
 
 For Ollama:
     PYGUARD_OLLAMA_URL=http://localhost:11434
@@ -13,72 +13,125 @@ For Ollama:
 For Gemini:
     GEMINI_API_KEY=...
     GEMINI_MODEL=models/gemini-2.5-flash-lite
+
+For OpenRouter:
+    OPENROUTER_API_KEY=...
+    PYGUARD_OPENROUTER_MODEL=openrouter/auto
 """
 
 import dataclasses
 import json
 import os
 import re
+from pathlib import Path
+
+from core.generic_scanner import ASSIGN_RE, TOKEN_PATTERNS, _URL_USERINFO_RE
 
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    # An exact path: find_dotenv walks up from the cwd or this file, and both can reach the scanned repo.
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 except ImportError:
     pass  # .env support is optional; the environment still works
 
 _DEFAULT_PROVIDER = "ollama"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_OLLAMA_MODEL = "llama3.2"
+DEFAULT_GEMINI_MODEL = "models/gemini-2.5-flash-lite"
+DEFAULT_OPENROUTER_MODEL = "openrouter/auto"
+
+REDACTED = "<redacted secret>"
+_QUOTED_RE = re.compile(r"""(["'`])((?:\\.|(?!\1).)*)\1""")
 
 
 def _get_provider() -> str:
-    return (os.environ.get("PYGUARD_AI_PROVIDER") or _DEFAULT_PROVIDER).lower()
+    return (os.environ.get("PYGUARD_AI_PROVIDER") or "").strip().lower() or _DEFAULT_PROVIDER
 
 
-def _redact(vuln):
-    """A hardcoded-secret finding's code is the secret itself."""
-    if re.sub(r"\D", "", getattr(vuln, "cwe", None) or "") == "798":
-        return dataclasses.replace(vuln, code="<redacted secret>")
-    return vuln
+def _is_secret_finding(vuln) -> bool:
+    return re.sub(r"\D", "", getattr(vuln, "cwe", None) or "") == "798"
+
+
+def _mask_secrets(code: str) -> str:
+    """Remove what the secret scanner's patterns match, every quoted value assigned to a name, and any
+    other quoted word: a key passed by position has no name to go on. Text with spaces stays for the model."""
+    # shortcut: an unnamed literal with a space in it still passes, masking every literal would close that
+    for pattern in TOKEN_PATTERNS:
+        code = pattern.sub(REDACTED, code)
+    code = _URL_USERINFO_RE.sub(f"://{REDACTED}@", code)
+    code = _QUOTED_RE.sub(lambda m: f"{m[1]}{REDACTED}{m[1]}" if len(m[2]) >= 4 and " " not in m[2] else m[0], code)
+    return ASSIGN_RE.sub(lambda m: m[0][:m.start(3) - m.start()] + REDACTED + m[2], code)
+
+
+def _redact(vuln, secret_lines=frozenset()):
+    """A CWE-798 finding's code is the secret itself, and any finding on its lines repeats it."""
+    file_path = getattr(vuln, "file_path", None)
+    span = range(vuln.line, (getattr(vuln, "end_line", None) or vuln.line) + 1)
+    if _is_secret_finding(vuln) or any((file_path, line) in secret_lines for line in span):
+        return dataclasses.replace(vuln, code=REDACTED)
+    masked = _mask_secrets(vuln.code or "")
+    return vuln if masked == vuln.code else dataclasses.replace(vuln, code=masked)
 
 
 def redact_findings(findings: list) -> list:
     """Call before findings reach a prompt or an AI report file."""
-    return [_redact(v) for v in findings]
+    secret_lines = {(getattr(v, "file_path", None), v.line) for v in findings if _is_secret_finding(v)}
+    return [_redact(v, secret_lines) for v in findings]
 
 
 def _normalize_results(data) -> list[dict]:
     """Model output is untrusted: pass on only dicts with an int index and str fields."""
-    if not isinstance(data, list) or (data and not any(isinstance(r, dict) for r in data)):
+    if isinstance(data, _AiFailure):
+        return data
+    rows = [r for r in data if isinstance(r, dict) and type(r.get("index")) is int] if isinstance(data, list) else []
+    if not rows:
         return _err(f"Unexpected AI response format: {str(data)[:100]}")
-    return [
-        {"index": r["index"], **{k: str(r.get(k) or "") for k in ("risk", "fix", "example", "notes")}}
-        for r in data if isinstance(r, dict) and isinstance(r.get("index"), int)
-    ]
+    # The prompt numbers from 1; a reply numbered from 0 would pair each answer with the wrong finding.
+    shift = 1 if min(r["index"] for r in rows) == 0 else 0
+    return [{"index": r["index"] + shift, **{k: str(r.get(k) or "") for k in ("risk", "fix", "example", "notes")}}
+            for r in rows]
 
 
 # ── Public API (used by ai_on_save.py) ────────────────────────────────────────
 
+def _unknown_provider(provider: str) -> str:
+    return (f"Configuration Error: unknown AI provider '{provider}'. "
+            "Set PYGUARD_AI_PROVIDER to ollama, gemini or openrouter.")
+
+
 def explain_single(vuln) -> str:
     """Explain a single vulnerability. Routes to selected provider."""
     vuln = _redact(vuln)
-    if _get_provider() == "ollama":
+    provider = _get_provider()
+    if provider == "ollama":
         from ai.ollama_client import explain_single as _ollama_single
         return _ollama_single(vuln)
-    return _explain_single_gemini(vuln)
+    if provider == "gemini":
+        return _explain_single_gemini(vuln)
+    if provider == "openrouter":
+        from ai.openrouter_client import generate
+        return _explain_single(generate, vuln)
+    return f"⚠️ {_unknown_provider(provider)}"
 
 
 def explain_batch(findings: list) -> list[dict]:
     """Batch-explain findings. Routes to selected provider."""
+    if not findings:
+        return []
     findings = redact_findings(findings)
-    if _get_provider() == "ollama":
+    provider = _get_provider()
+    if provider == "ollama":
         from ai.ollama_client import explain_batch as _ollama_batch
         return _normalize_results(_ollama_batch(findings))
-    return _normalize_results(_explain_batch_gemini(findings))
+    if provider == "gemini":
+        return _normalize_results(_explain_batch_gemini(findings))
+    if provider == "openrouter":
+        from ai.openrouter_client import generate
+        return _normalize_results(_explain_batch(generate, findings))
+    return _err(_unknown_provider(provider))
 
 
-# ── Gemini implementation ─────────────────────────────────────────────────────
-
-_DEFAULT_MODEL = "models/gemini-2.5-flash-lite"
-
+# ── Gemini ────────────────────────────────────────────────────────────────────
 
 def _get_client():
     from google import genai  # not installed for Ollama-only setups
@@ -87,14 +140,30 @@ def _get_client():
     if not api_key:
         raise RuntimeError(
             "GEMINI_API_KEY not found. "
-            "Set it via .env or use Ollama: PYGUARD_AI_PROVIDER=ollama"
+            "Set it in the environment or use Ollama: PYGUARD_AI_PROVIDER=ollama"
         )
     return genai.Client(api_key=api_key)
 
 
 def _get_model() -> str:
-    return os.environ.get("GEMINI_MODEL", _DEFAULT_MODEL)
+    return os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
 
+
+def _gemini_generate(prompt: str) -> str:
+    client = _get_client()  # closes its HTTP connection when collected, so it must outlive the call
+    resp = client.models.generate_content(model=_get_model(), contents=prompt)
+    return resp.text or ""
+
+
+def _explain_single_gemini(vuln) -> str:
+    return _explain_single(_gemini_generate, vuln)
+
+
+def _explain_batch_gemini(findings: list) -> list[dict]:
+    return _explain_batch(_gemini_generate, findings)
+
+
+# ── Cloud providers: shared prompts, reply parsing and error handling ─────────
 
 def _clean(text: str) -> str:
     text = text.strip()
@@ -104,8 +173,8 @@ def _clean(text: str) -> str:
     return text
 
 
-def _explain_single_gemini(vuln) -> str:
-    prompt = f"""You are a security expert.
+def _single_prompt(vuln) -> str:
+    return f"""You are a security expert.
 
 Analyze the following security issue:
 
@@ -121,22 +190,9 @@ Explain:
 2. How to fix it safely
 
 Return a short, clear explanation in plain text. No markdown."""
-    try:
-        client = _get_client()
-        resp = client.models.generate_content(model=_get_model(), contents=prompt)
-        return (resp.text or "").strip() or "AI response could not be generated."
-    except RuntimeError as e:
-        return f"⚠️ Configuration Error: {e}"
-    except Exception as e:
-        if "RESOURCE_EXHAUSTED" in str(e):
-            return "⚠️ AI quota exhausted. Try again later."
-        return f"⚠️ AI unavailable: {e}"
 
 
-def _explain_batch_gemini(findings: list) -> list[dict]:
-    if not findings:
-        return []
-
+def _batch_prompt(findings: list) -> str:
     items = []
     for i, v in enumerate(findings, start=1):
         # Only the file name: the local path is nobody else's business
@@ -147,7 +203,7 @@ def _explain_batch_gemini(findings: list) -> list[dict]:
         )
 
     body = "\n\n".join(items)
-    prompt = f"""You are a software security expert.
+    return f"""You are a software security expert.
 
 For each finding:
 1. Explain the security risk
@@ -160,10 +216,24 @@ Return ONLY valid JSON:
 Findings:
 {body}"""
 
+
+def _explain_single(generate, vuln) -> str:
     try:
-        client = _get_client()
-        resp = client.models.generate_content(model=_get_model(), contents=prompt)
-        text = (resp.text or "").strip()
+        return generate(_single_prompt(vuln)).strip() or "AI response could not be generated."
+    except RuntimeError as e:
+        return f"⚠️ Configuration Error: {e}"
+    except Exception as e:
+        if "RESOURCE_EXHAUSTED" in str(e):
+            return "⚠️ AI quota exhausted. Try again later."
+        return f"⚠️ AI unavailable: {e}"
+
+
+def _explain_batch(generate, findings: list) -> list[dict]:
+    if not findings:
+        return []
+
+    try:
+        text = generate(_batch_prompt(findings)).strip()
         if not text:
             return _err("Empty AI response")
         return json.loads(_clean(text))
@@ -177,8 +247,13 @@ Findings:
         return _err(f"AI unavailable: {e}")
 
 
+class _AiFailure(list):
+    """Our own error list, so a model reply can never pass for one."""
+
+
 def _err(msg: str) -> list[dict]:
-    return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ {msg}"}]
+    """index 0 is what output/html_reporter.py turns into a banner; "error" is what callers test."""
+    return _AiFailure([{"index": 0, "error": True, "risk": "", "fix": "", "example": "", "notes": f"⚠️ {msg}"}])
 
 
 # ── Backward compat (re-export at module level) ────────────────────────────────

@@ -76,6 +76,7 @@ def check(node, ctx=None):
                     ),
                     line=getattr(node, "lineno", 1),
                     cwe="CWE-347",
+                    confidence=0.95,
                     code="",
                 )
             )
@@ -93,6 +94,7 @@ def check(node, ctx=None):
                     ),
                     line=getattr(node, "lineno", 1),
                     cwe="CWE-347",
+                    confidence=0.95,
                     code="",
                 )
             )

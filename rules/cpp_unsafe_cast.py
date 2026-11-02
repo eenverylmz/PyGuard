@@ -66,7 +66,7 @@ def check(node, ctx=None) -> list:
                 code=snippet,
                 cwe=CWE,
                 language="cpp",
-                confidence=0.7,
+                confidence=0.5,
                 file_path="",
             ))
 
@@ -86,7 +86,7 @@ def check(node, ctx=None) -> list:
                 code=snippet,
                 cwe="CWE-843",
                 language="cpp",
-                confidence=0.85,
+                confidence=0.6,
                 file_path="",
             ))
 

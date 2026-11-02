@@ -22,6 +22,7 @@ def check(node: ast.Import, ctx=None) -> list:
                 description=deprecated[alias.name],
                 line=getattr(node, "lineno", 1),
                 cwe="CWE 477",
+                confidence=0.95,
                 code="",
             ))
 

@@ -1,5 +1,6 @@
 import ast
 from core.AST_parser import resolve_call_name
+from core import taint
 from core.result import Vulnerability
 
 RULE_ID = "PYG020"
@@ -22,6 +23,7 @@ def check(node: ast.Call, ctx=None) -> list:
             description=f"{fname}() can execute arbitrary code. Avoid with untrusted input.",
             line=getattr(node, "lineno", 1),
             cwe=_DANGEROUS_CALLS[fname],
+            confidence=taint.arg_confidence(node, ctx),
             code="",
         ))
     return findings

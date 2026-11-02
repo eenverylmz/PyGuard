@@ -19,5 +19,6 @@ def check(node: ast.Call, ctx=None) -> list:
         description=f"Use of weak hash algorithm ({algo}). Use SHA-256 or stronger.",
         line=getattr(node, "lineno", 1),
         cwe="CWE 328",
+        confidence=0.6,
         code=f"hashlib.{algo}(...)",
     )]

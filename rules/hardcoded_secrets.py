@@ -40,5 +40,6 @@ def check(node):
         description="Hardcoded credentials may expose sensitive information and should be stored securely.",
         line=getattr(node, "lineno", 1),
         cwe="CWE 798",
+        confidence=0.8,
         code=value,
     )]

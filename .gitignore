@@ -16,6 +16,8 @@ env/
 # Node.js dependencies and compiled extension output
 node_modules/
 dist/
+build/
+*.egg-info/
 src/*.js
 src/*.js.map
 
@@ -42,6 +44,3 @@ Thumbs.db
 # Local documentation, except the public README
 *.md
 !README.md
-
-# Tests are local-only for now
-tests/

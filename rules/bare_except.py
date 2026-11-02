@@ -14,6 +14,7 @@ def check(node: ast.ExceptHandler, ctx=None) -> list:
                 description="Bare except catches all exceptions and may hide errors.",
                 line=getattr(node, "lineno", 1),
                 cwe="CWE 703",
+                confidence=0.9,
                 code=""
             )
         )

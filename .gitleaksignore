@@ -22,3 +22,4 @@ tests/__pycache__/test_c_cpp_rules.cpython-314.pyc:stripe-access-token:357
 tests/__pycache__/test_regressions.cpython-314-pytest-9.2.0.pyc:generic-api-key:206
 tests/test_c_cpp_rules.py:stripe-access-token:438
 tests/test_regressions.py:generic-api-key:290
+tests/test_regressions.py:generic-api-key:288

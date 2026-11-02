@@ -17,6 +17,7 @@ def check(node):
                         description="random module is not suitable for security-sensitive operations.",
                         line=node.lineno,
                         cwe="CWE 338",
+                        confidence=0.4,
                         code=""
                     )
                 )

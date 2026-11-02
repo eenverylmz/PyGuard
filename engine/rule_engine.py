@@ -3,7 +3,8 @@ Unified rule engine: dispatches rules to either Python AST nodes or
 tree-sitter CST nodes based on the source language.
 
 For Python files → existing ast-based dispatch (unchanged).
-For C/C++ files → tree-sitter CST dispatch with string-based node type matching.
+For tree-sitter languages → CST dispatch with string-based node type matching,
+scoped per language so a rule only sees the grammar it was written for.
 """
 
 import ast
@@ -11,6 +12,7 @@ import inspect
 import logging
 from rules import load_rule_checks
 from core.AST_parser import collect_import_aliases
+from core.result import Vulnerability
 
 logger = logging.getLogger("pyguard")
 
@@ -25,17 +27,21 @@ class RuleMeta:
         self.ts_node_types = ts_node_types    # tree-sitter node type strings
 
 
+# Rules without __ts_langs__ predate per-language dispatch and share these grammars' node names.
+_C_FAMILY = ("c", "cpp", "csharp")
+
+
 def _inspect_rules() -> tuple:
     """
     Inspect all rules once. Categorises each rule as:
       - Python-AST-only (has ast.AST type annotations)
       - tree-sitter-only (has string-based node type annotations via __ts_types__)
-      - universal (no type annotation → runs for both)
+      - universal (no type annotation → runs on every Python AST node)
     """
     raw_checks = load_rule_checks()
-    all_rules = []          # universal: runs for any node type (both AST and CST)
+    all_rules = []          # universal: runs for any Python AST node type
     dispatch = {}           # ast node type -> list of RuleMeta
-    ts_dispatch = {}        # tree-sitter node type string -> list of RuleMeta
+    ts_dispatch = {}        # language -> tree-sitter node type string -> list of RuleMeta
 
     for check_fn in raw_checks:
         sig = inspect.signature(check_fn)
@@ -73,8 +79,9 @@ def _inspect_rules() -> tuple:
                 dispatch.setdefault(nt, []).append(meta)
         elif ts_node_types and not node_types:
             # tree-sitter-only rule
-            for nt in ts_node_types:
-                ts_dispatch.setdefault(nt, []).append(meta)
+            for lang in getattr(check_fn, "__ts_langs__", _C_FAMILY):
+                for nt in ts_node_types:
+                    ts_dispatch.setdefault(lang, {}).setdefault(nt, []).append(meta)
         else:
             # Universal rule (no type annotation, or both)
             all_rules.append(meta)
@@ -83,9 +90,22 @@ def _inspect_rules() -> tuple:
 
 
 _ALL_RULES, _DISPATCH, _TS_DISPATCH = _inspect_rules()
+_APPLICABLE = {}  # ast node type -> type-specific + universal rules, filled on first sight
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _walk(root):
+    """Depth-first CST walk. A cursor is ~3x faster than materialising node.children per node."""
+    cursor = root.walk()
+    while True:
+        yield cursor.node
+        if cursor.goto_first_child():
+            continue
+        while not cursor.goto_next_sibling():
+            if not cursor.goto_parent():
+                return
+
 
 def _apply_location(v, node, file_path: str, is_ts: bool = False):
     v.file_path = file_path
@@ -101,15 +121,19 @@ def _apply_location(v, node, file_path: str, is_ts: bool = False):
         v.end_col = getattr(node, "end_col_offset", None)
 
 
-def _apply_code_snippet_ast(v, node, source_code: str):
-    if not source_code:
-        return
+def _apply_code_snippet_ast(v, node, lines: list):
+    """ast.get_source_segment, minus re-splitting the whole file for every finding."""
     try:
-        seg = ast.get_source_segment(source_code, node)
-        if seg:
-            v.code = seg.strip()
-    except Exception:
-        pass
+        first, last = node.lineno - 1, node.end_lineno - 1
+        if first == last:
+            seg = lines[first][node.col_offset:node.end_col_offset]
+        else:
+            seg = b"".join([lines[first][node.col_offset:], *lines[first + 1:last],
+                            lines[last][:node.end_col_offset]])
+    except (AttributeError, IndexError, TypeError):
+        return  # the node has no position
+    if seg:
+        v.code = seg.decode("utf8", errors="replace").strip()
 
 
 def _apply_code_snippet_ts(v, node, source_bytes: bytes):
@@ -122,11 +146,28 @@ def _apply_code_snippet_ts(v, node, source_bytes: bytes):
         pass
 
 
+def _rule_failed(failed: dict, check_fn, error, line: int, file_path: str, language: str):
+    """Record one PYGERR per crashed rule: a sink the rule never reached must not read as clean."""
+    logger.warning("rule %s failed on %s: %r", check_fn.__module__, file_path, error)
+    # Only the exception type goes in the finding: its message may quote source code
+    failed.setdefault(check_fn.__module__, Vulnerability(
+        rule_id="PYGERR",
+        name="Rule crashed",
+        severity="medium",
+        description=f"Rule {check_fn.__module__} crashed ({type(error).__name__}), so this file was only partly analyzed.",
+        line=line,
+        code="",
+        file_path=file_path,
+        language=language,
+    ))
+
+
 # ── Python rule runner (unchanged logic) ──────────────────────────────────────
 
 def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
-    """Run Python AST rules. Original logic, unchanged."""
+    """Run Python AST rules. A crashed rule adds a PYGERR and the others keep going."""
     findings = []
+    failed = {}
     aliases = collect_import_aliases(tree)
     ctx = {
         "source_code": source_code,
@@ -134,10 +175,14 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
         "import_aliases": aliases,
         "tree": tree,
     }
+    # bytes.splitlines breaks on the same newlines Python does; str.splitlines also breaks on \f
+    lines = source_code.encode("utf8", errors="replace").splitlines(keepends=True)
 
     for node in ast.walk(tree):
-        type_specific = _DISPATCH.get(type(node), [])
-        applicable = type_specific + _ALL_RULES
+        node_type = type(node)
+        applicable = _APPLICABLE.get(node_type)
+        if applicable is None:
+            applicable = _APPLICABLE[node_type] = _DISPATCH.get(node_type, []) + _ALL_RULES
 
         for meta in applicable:
             check_fn = meta.fn
@@ -147,7 +192,7 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
                 else:
                     vulns = check_fn(node)
             except Exception as e:
-                logger.warning("rule %s failed on %s: %r", check_fn.__module__, file_path, e)
+                _rule_failed(failed, check_fn, e, getattr(node, "lineno", 1), file_path, "python")
                 continue
 
             if not vulns:
@@ -155,9 +200,10 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
 
             for v in vulns:
                 _apply_location(v, node, file_path, is_ts=False)
-                _apply_code_snippet_ast(v, node, source_code)
+                _apply_code_snippet_ast(v, node, lines)
                 findings.append(v)
 
+    findings.extend(failed.values())
     return findings
 
 
@@ -165,14 +211,10 @@ def run_rules(tree, source_code: str = "", file_path: str = "<memory>"):
 
 def run_ts_rules(tree, source_code: str, source_bytes: bytes,
                  file_path: str = "<memory>", language: str = "c"):
-    """Run tree-sitter CST rules for C/C++."""
+    """Run tree-sitter CST rules for one language. Universal rules guard on ast types, so they stay out."""
     findings = []
-
-    # Import the correct walker
-    if language == "cpp":
-        from core.cpp_parser import walk_tree
-    else:
-        from core.c_parser import walk_tree
+    failed = {}
+    dispatch = _TS_DISPATCH.get(language, {})
 
     ctx = {
         "source_code": source_code,
@@ -182,15 +224,8 @@ def run_ts_rules(tree, source_code: str, source_bytes: bytes,
         "_tree_root": tree.root_node,
     }
 
-    for node in walk_tree(tree.root_node):
-        node_type = node.type
-
-        # Dispatch-specific rules for this tree-sitter node type
-        type_specific = _TS_DISPATCH.get(node_type, [])
-        # Universal rules (no type annotation) also run
-        applicable = type_specific + _ALL_RULES
-
-        for meta in applicable:
+    for node in _walk(tree.root_node):
+        for meta in dispatch.get(node.type, ()):
             check_fn = meta.fn
             try:
                 if meta.takes_ctx:
@@ -198,7 +233,7 @@ def run_ts_rules(tree, source_code: str, source_bytes: bytes,
                 else:
                     vulns = check_fn(node)
             except Exception as e:
-                logger.warning("rule %s failed on %s: %r", check_fn.__module__, file_path, e)
+                _rule_failed(failed, check_fn, e, node.start_point[0] + 1, file_path, language)
                 continue
 
             if not vulns:
@@ -214,4 +249,5 @@ def run_ts_rules(tree, source_code: str, source_bytes: bytes,
                 v.language = language
                 findings.append(v)
 
+    findings.extend(failed.values())
     return findings

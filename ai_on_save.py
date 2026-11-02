@@ -74,7 +74,7 @@ def main():
 
     ai_results = explain_batch(findings)
 
-    if ai_results and ai_results[0].get("index") == 0:
+    if ai_results and ai_results[0].get("error"):
         note = ai_results[0].get("notes", "Unknown AI error")
         sys.stderr.write(f"[ai_on_save] {note}\n")
         sys.stdout.write(json.dumps({"error": note}) + "\n")

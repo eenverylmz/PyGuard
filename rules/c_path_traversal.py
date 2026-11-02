@@ -150,7 +150,7 @@ def _make_finding(description, node, source_bytes, language):
         code=source_bytes[node.start_byte:node.end_byte].decode("utf8", errors="replace").strip(),
         cwe=CWE,
         language=language,
-        confidence=0.75,
+        confidence=0.6,
         file_path="",
     )
 

@@ -2,7 +2,7 @@
 
 **AST-based static security analysis tool for Python and more — with AI-powered explanations.**
 
-PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via Google Gemini or local Ollama.
+PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via local Ollama, Google Gemini or OpenRouter.
 
 > **Publisher:** eenverylmz &nbsp;|&nbsp; **Repository:** [github.com/eenverylmz/PyGuard](https://github.com/eenverylmz/PyGuard)
 
@@ -11,11 +11,14 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 ## Features
 
 - **AST-based analysis** — structural code analysis, not text scanning
-- **39 built-in vulnerability rules** (22 Python, 17 C/C++/C#) plus 2 pattern scanners — covering OWASP Top 10 and CWEs
+- **49 rule modules** (23 Python, 26 tree-sitter) plus 2 pattern scanners and an OSV dependency check, covering OWASP Top 10 and CWEs
 - **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
 - **Modular rule engine** — add custom rules as standalone `.py` files
-- **AI explanations** — Gemini (cloud) or Ollama (local) powered remediation suggestions
-- **Multi-language support** — Python (AST), C/C++/C# (tree-sitter) + JS, Java, Go, PHP, Rust (pattern-based)
+- **Intra-function taint tracking** (Python) — a finding's confidence says whether the value is user input, unknown or constant
+- **AI explanations** — Ollama (local), Gemini or OpenRouter (cloud) powered remediation suggestions
+- **Multi-language support** — Python (AST), C/C++/C#, JS/TS, Java, Go (tree-sitter), PHP, Rust (pattern-based)
+- **Project config** — `.pyguard.toml` for disabled rules, excludes and thresholds
+- **SARIF output** — for GitHub/Gitea code scanning and CI
 - **VS Code extension** — real-time scanning with sidebar panel and Problems pane
 - **Persistent bridge** — zero startup overhead after first activation
 - **Debounced auto-scan** — 400ms debounce prevents rapid re-analysis storms
@@ -29,7 +32,7 @@ git clone https://github.com/eenverylmz/PyGuard.git
 cd PyGuard
 python -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt   # or: pip install .   (adds the pyguard command)
 ```
 
 **VS Code Extension:** Search `PyGuard` in the Extensions panel or visit the [Marketplace](https://marketplace.visualstudio.com/items?itemName=eenverylmz.pyguard).
@@ -59,15 +62,44 @@ PYGUARD_AI_PROVIDER=ollama python cli.py path/to/your_file.py --ai
 
 # Force Gemini
 PYGUARD_AI_PROVIDER=gemini python cli.py path/to/your_file.py --ai
+
+# Force OpenRouter
+PYGUARD_AI_PROVIDER=openrouter python cli.py path/to/your_file.py --ai
+
+# Filter results
+python cli.py path/to/project/ --severity high --min-confidence 0.5 --exclude "tests,*.min.js"
+
+# Also write a SARIF 2.1.0 report
+python cli.py path/to/project/ --sarif pyguard.sarif
+
+# Check pinned requirements.txt versions against OSV
+# (sends package names and versions to api.osv.dev; nothing else uses the network without --ai)
+python cli.py path/to/project/ --deps
+
+# Ignore .pyguard.toml
+python cli.py path/to/project/ --no-config
 ```
 
 **Exit codes:** `0` clean, `1` findings, `2` tool error or a file that could not be analyzed.
+
+### Project config
+
+PyGuard reads the nearest `.pyguard.toml`, looking upward from the scan target and stopping at the directory that holds `.git`. The extension reads it too.
+
+```toml
+disable = ["PYG010", "CWE-338"]      # rule IDs or CWEs
+exclude = ["tests", "**/vendor"]     # globs relative to the scan target
+min_confidence = 0.5                 # 0.0 to 1.0
+severity = "medium"                  # low, medium, high or critical
+```
+
+An unknown key or invalid value is a tool error. Command-line `--severity` and `--min-confidence` override the file, `--exclude` adds to it. A file named directly on the command line is always scanned. `PYGERR` findings (a file or rule that could not run) are never hidden, by config or by `pyguard: disable` comments.
 
 ---
 
 ## AI Backend
 
-PyGuard supports two AI backends for vulnerability explanations:
+PyGuard supports three AI backends for vulnerability explanations. Before any prompt, every code snippet is masked (known token formats, URL credentials, quoted values), and findings on a hardcoded-secret line are fully redacted. AI report files get the same text. HTML, JSON and sidebar output are local and show the original code.
 
 ### Ollama (Local — Default)
 
@@ -89,16 +121,33 @@ Requires a Google AI Studio API key.
 
 1. Get a key from https://aistudio.google.com/apikey
 2. Set in VS Code: `pyguard.aiProvider` → `gemini`
-3. Run `PyGuard: Set Gemini API Key` from the command palette
+3. Run `PyGuard: Set AI API Key` from the command palette
 
 Environment variables:
 - `PYGUARD_AI_PROVIDER=gemini`
 - `GEMINI_API_KEY=...`
 - `GEMINI_MODEL=models/gemini-2.5-flash-lite` (default)
 
+### OpenRouter (Cloud)
+
+Requires an OpenRouter API key.
+
+1. Get a key from https://openrouter.ai/keys
+2. Set in VS Code: `pyguard.aiProvider` → `openrouter`
+3. Run `PyGuard: Set AI API Key` from the command palette
+
+Environment variables:
+- `PYGUARD_AI_PROVIDER=openrouter`
+- `OPENROUTER_API_KEY=...`
+- `PYGUARD_OPENROUTER_MODEL=openrouter/auto` (default)
+
+### Keys and `.env`
+
+Environment variables always work. A `.env` file is read only from the PyGuard install directory, never from the current directory or its parents, so a `.env` in the directory you scan is never loaded. A pip install has no such file: use environment variables there.
+
 ---
 
-## Detected Vulnerability Classes (39 Rules)
+## Detected Vulnerability Classes (49 rule modules)
 
 ### Python Rules (AST)
 
@@ -126,37 +175,53 @@ Environment variables:
 | 20 | PYG028 | Misc security (input/mktemp/urlretrieve) | Medium | CWE-20/377/918 |
 | 21 | PYG029 | Open redirect / header injection | Medium | CWE-601/113/614 |
 | 22 | PYG030 | Deprecated module (`crypt`/`imp`) | Low | CWE-477 |
+| 23 | PYG040 | Django/Flask debug mode enabled | High | CWE-489 |
+| 23 | PYG041 | CSRF protection disabled | High | CWE-352 |
+| 23 | PYG042 | `mark_safe`/`Markup` on non-constant value | High | CWE-79 |
+| 23 | PYG043 | `ALLOWED_HOSTS` allows any host | Medium | CWE-346 |
+
+PYG040 to PYG043 come from one module, `rules/web_framework.py`.
 
 Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 into PYG001. The old IDs still work in `pyguard: disable` comments.
 
-### C / C++ / C# Rules (tree-sitter)
+### Tree-sitter Rules
 
 | # | ID | Language | Name | Severity | CWE |
 |---|---|---|---|---|---|
-| 23 | PYG100 | C/C++ | Buffer overflow | Critical | CWE-120 |
-| 24 | PYG101 | C/C++ | Command injection | Critical | CWE-78 |
-| 25 | PYG102 | C/C++ | Format string | High | CWE-134 |
-| 26 | PYG103 | C/C++ | Insecure crypto | High | CWE-327 |
-| 27 | PYG104 | C/C++ | Integer overflow in allocation | High | CWE-190 |
-| 28 | PYG105 | C/C++ | Hardcoded key / credential | High | CWE-798 |
-| 29 | PYG110 | C++ | Unsafe cast | High | CWE-704/843 |
-| 30 | PYG111 | C/C++ | Use-after-free | Critical | CWE-416 |
-| 31 | PYG112 | C/C++ | Insecure random | Medium | CWE-330 |
-| 32 | PYG113 | C/C++ | Path traversal | High | CWE-22 |
-| 33 | PYG120 | C# | SQL Injection | Critical | CWE-89 |
-| 34 | PYG121 | C# | XSS | High | CWE-79 |
-| 35 | PYG122 | C# | Insecure deserialization | Critical | CWE-502 |
-| 36 | PYG123 | C# | Path traversal | High | CWE-22 |
-| 37 | PYG124 | C# | XXE | High | CWE-611 |
-| 38 | PYG125 | C# | Command injection | Critical | CWE-78 |
-| 39 | PYG126 | C# | Hardcoded secrets | High | CWE-798 |
+| 24 | PYG100 | C/C++ | Buffer overflow | Critical | CWE-120 |
+| 25 | PYG101 | C/C++ | Command injection | Critical | CWE-78 |
+| 26 | PYG102 | C/C++ | Format string | High | CWE-134 |
+| 27 | PYG103 | C/C++ | Insecure crypto | High | CWE-327 |
+| 28 | PYG104 | C/C++ | Integer overflow in allocation | High | CWE-190 |
+| 29 | PYG105 | C/C++ | Hardcoded key / credential | High | CWE-798 |
+| 30 | PYG110 | C++ | Unsafe cast | High | CWE-704/843 |
+| 31 | PYG111 | C/C++ | Use-after-free | Critical | CWE-416 |
+| 32 | PYG112 | C/C++ | Insecure random | Medium | CWE-330 |
+| 33 | PYG113 | C/C++ | Path traversal | High | CWE-22 |
+| 34 | PYG120 | C# | SQL Injection | Critical | CWE-89 |
+| 35 | PYG121 | C# | XSS | High | CWE-79 |
+| 36 | PYG122 | C# | Insecure deserialization | Critical | CWE-502 |
+| 37 | PYG123 | C# | Path traversal | High | CWE-22 |
+| 38 | PYG124 | C# | XXE | High | CWE-611 |
+| 39 | PYG125 | C# | Command injection | Critical | CWE-78 |
+| 40 | PYG126 | C# | Hardcoded secrets | High | CWE-798 |
+| 41 | PYG200 | JS/TS | Code injection (`eval`, `Function`) | Critical | CWE-95 |
+| 42 | PYG201 | JS/TS | DOM XSS | High | CWE-79 |
+| 43 | PYG202 | JS/TS | Command injection (`child_process`) | Critical | CWE-78 |
+| 44 | PYG203 | JS/TS | SQL injection | Critical | CWE-89 |
+| 45 | PYG250 | Java | Command injection | Critical | CWE-78 |
+| 46 | PYG251 | Java | SQL injection | Critical | CWE-89 |
+| 47 | PYG252 | Java | Insecure deserialization | High | CWE-502 |
+| 48 | PYG300 | Go | Command injection | Critical/High | CWE-78 |
+| 49 | PYG301 | Go | SQL injection | Critical | CWE-89 |
 
-### Pattern-based (all languages for PYG900; JS, Java, Go, PHP, Rust for PYG950)
+### Pattern-based and dependency checks
 
 | ID | Detects |
 |---|---|
-| PYG900 | Hardcoded secrets (AWS tokens, GitHub PATs, Stripe keys, high-entropy strings) |
-| PYG950 | Injection patterns (`eval`, `shell_exec`, `Runtime.exec`, `exec.Command`) |
+| PYG900 | Hardcoded secrets in all languages (AWS tokens, GitHub PATs, Stripe keys, high-entropy strings) |
+| PYG950 | Injection patterns (`eval`, `shell_exec`, `Command::new`): always for PHP and Rust; for JS/TS, Java, Go, C and C++ only when the tree-sitter grammar is missing, and that file also gets a `PYGERR` |
+| PYG400 | Known-vulnerable pinned dependency, only with `--deps` |
 
 ---
 
@@ -166,10 +231,12 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 
 **Features:**
 - Auto-scan on save (configurable via `pyguard.analyzeOnSave`)
-- Manual scan via `Ctrl+Shift+P` → `PyGuard: Analyze`
+- Manual scan via `Ctrl+Shift+P` → `PyGuard: Analyze Current File`
+- Workspace scan via `PyGuard: Scan Workspace` or the sidebar button; it can be cancelled
 - Findings in the **Problems** pane with inline highlights
 - **Sidebar panel** with severity badges, CWE references, code snippets
 - Click any finding to jump to the exact line
+- Quick Fix: suppress a rule on a line, `yaml.load` → `yaml.safe_load`, remove `verify=False`
 - AI provider selection via `Ctrl+Shift+P` → `PyGuard: Select AI Provider`
 
 **Settings:**
@@ -179,10 +246,12 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 | `pyguard.analyzeOnSave` | `true` | Auto-analyze on file save |
 | `pyguard.pythonPath` | `python3` | Python interpreter path |
 | `pyguard.aiEnabled` | `false` | Enable AI-powered explanations |
-| `pyguard.aiProvider` | `ollama` | AI backend: `ollama` (local) or `gemini` (cloud) |
+| `pyguard.aiProvider` | `ollama` | AI backend: `ollama` (local), `gemini` or `openrouter` (cloud) |
 | `pyguard.ollamaModel` | `llama3.2` | Ollama model name |
 | `pyguard.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
 | `pyguard.geminiModel` | `models/gemini-2.5-flash-lite` | Gemini model name |
+| `pyguard.openrouterModel` | `openrouter/auto` | OpenRouter model name |
+| `pyguard.minConfidence` | `0` | Hide findings below this confidence |
 
 `pyguard.pythonPath`, `pyguard.ollamaUrl` and `pyguard.aiProvider` are machine-scoped: set them in user settings, a workspace cannot override them.
 
@@ -194,7 +263,7 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 VS Code (TypeScript)
   extension.ts       → persistent bridge, debounce, activate/deactivate
   SidebarProvider.ts → WebView with postMessage incremental updates
-  aiKey.ts           → AI provider selection, Gemini key management
+  aiKey.ts           → AI provider selection, cloud API key management
         │
         │ spawn / JSON stdin/stdout
         ▼
@@ -202,14 +271,19 @@ VS Code (TypeScript)
         │
         ▼
 Python Engine
-  core/analyzer.py       → language routing, AST parse
+  core/analyzer.py       → pipeline, suppression, dedupe
+  core/language_parser.py → language detection, parser selection
   core/AST_parser.py     → import alias collection, call resolution
+  core/taint.py          → intra-function taint tracking (Python)
+  core/config.py         → .pyguard.toml
   core/generic_scanner.py → regex-based secret/injection scanning
+  core/sarif.py, core/deps.py → SARIF report, OSV lookup
   engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
-  rules/                  → 39 security rule modules (PYG001–PYG126)
+  rules/                  → 49 security rule modules (PYG001–PYG301)
   rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
-  ai/client.py           → unified AI provider router (Ollama + Gemini)
+  ai/client.py           → AI provider router, Gemini, redaction
   ai/ollama_client.py    → local LLM inference via Ollama
+  ai/openrouter_client.py → OpenRouter chat API
 ```
 
 ---
@@ -240,6 +314,7 @@ def check(node: ast.Call, ctx=None) -> list:
 
 **Tips:**
 - Type-annotate the `node` param (e.g., `node: ast.Call`) for faster dispatch
+- Tree-sitter rules set `check.__ts_types__` and, for anything outside C/C++/C#, `check.__ts_langs__`
 - Use `ctx.get("import_aliases", {})` for resolved import aliases
 - Return empty list for no findings (never return `None`)
 
@@ -250,18 +325,20 @@ def check(node: ast.Call, ctx=None) -> list:
 Generate rules from CWE definitions:
 
 ```bash
-# Generate one rule
-python3 rules/auto_rule_generator.py --cwe CWE-89
+# Generate one rule into a review directory (the default --output-dir is ../rules/ relative to the current directory)
+python3 rules/auto_rule_generator.py --cwe CWE-89 --output-dir generated/
 
 # Generate all 23 CWE rules
-python3 rules/auto_rule_generator.py --all --output-dir rules/ --overwrite
+python3 rules/auto_rule_generator.py --all --output-dir generated/
 
 # List available CWEs
 python3 rules/auto_rule_generator.py --list-cwes
 
-# Validate a generated rule
-python3 rules/auto_rule_generator.py --validate rules/sql_injection.py
+# Validate a generated rule (run from the repo root)
+PYTHONPATH=. python3 rules/auto_rule_generator.py --validate generated/sql_injection.py
 ```
+
+**Warning:** do not generate into `rules/` with `--overwrite`. It replaces the hand-tuned `open_redirect`, `path_traversal`, `server_side_template_injection` and `sql_injection` modules and adds 19 modules that overlap existing rules, with IDs in another format (`PYG0094`).
 
 Add new CWEs by editing the `CWE_DATABASE` dict in `rules/auto_rule_generator.py`.
 
@@ -279,11 +356,12 @@ Add new CWEs by editing the `CWE_DATABASE` dict in `rules/auto_rule_generator.py
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - VS Code 1.80+ (for extension)
 - Dependencies: `pip install -r requirements.txt`
 - Ollama (optional, for local AI): https://ollama.com
 - Gemini API key (optional, for cloud AI): https://aistudio.google.com/apikey
+- OpenRouter API key (optional, for cloud AI): https://openrouter.ai/keys
 
 ---
 
@@ -294,30 +372,43 @@ PyGuard/
 ├── src/                    # VS Code extension (TypeScript)
 │   ├── extension.ts        # Persistent bridge, debounce, activate
 │   ├── SidebarProvider.ts  # WebView panel via postMessage
-│   ├── aiKey.ts            # AI provider selection, Gemini key management
-│   └── *.map               # Source maps
+│   └── aiKey.ts            # AI provider selection, cloud API key management
 ├── ai/                     # AI backends
-│   ├── client.py           # Unified provider router (Ollama + Gemini)
-│   └── ollama_client.py    # Local LLM via Ollama
+│   ├── client.py           # Provider router, Gemini, redaction
+│   ├── background_ai.py    # AI report files for the CLI
+│   ├── ollama_client.py    # Local LLM via Ollama
+│   └── openrouter_client.py # OpenRouter chat API
 ├── core/                   # Analysis core
-│   ├── analyzer.py         # Language routing, AST parse
+│   ├── analyzer.py         # Pipeline, suppression, dedupe
+│   ├── language_parser.py  # Language detection, parser selection
 │   ├── AST_parser.py       # Alias collection, call resolution
+│   ├── *_parser.py         # tree-sitter adapters (C, C++, C#, JS, TS, Java, Go)
+│   ├── taint.py            # Intra-function taint tracking
+│   ├── config.py           # .pyguard.toml
+│   ├── sarif.py            # SARIF report
+│   ├── deps.py             # OSV dependency check
 │   ├── generic_scanner.py  # Multi-language secret/injection scanning
 │   └── result.py           # Vulnerability dataclass
 ├── engine/                 # Rule engine
 │   └── rule_engine.py      # Node-type dispatch, ctx injection
-├── rules/                  # 39 security rules + auto-generator
+├── output/                 # HTML report
+│   └── html_reporter.py
+├── rules/                  # 49 security rules + auto-generator
 │   ├── unsafe_os_system.py
 │   ├── sql_injection.py
 │   ├── auto_rule_generator.py
-│   └── ... (37 more)
-├── samples/                # Test files for all languages
+│   └── ... (47 more)
+├── samples/                # Deliberately vulnerable files for all languages
+├── tests/                  # pytest suite: run `pytest tests`, never bare `pytest`
 ├── assets/                 # Extension icons
 ├── cli.py                  # CLI entry point
 ├── vscode_bridge.py        # Persistent JSON bridge
+├── ai_on_save.py           # AI process for the extension
 ├── package.json            # Extension manifest
 ├── tsconfig.json           # TypeScript config
-└── requirements.txt        # Python dependencies
+├── requirements.txt        # Python dependencies
+├── requirements-dev.txt    # Adds pytest
+└── pyproject.toml          # Python package, pyguard command
 ```
 
 ---

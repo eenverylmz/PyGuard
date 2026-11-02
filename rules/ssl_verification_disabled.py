@@ -17,6 +17,7 @@ def check(node: ast.Call, ctx=None) -> list:
             description="ssl._create_unverified_context() disables certificate validation, enabling man-in-the-middle attacks.",
             line=getattr(node, "lineno", 1),
             cwe="CWE 295",
+            confidence=0.95,
             code="",
         ))
 
@@ -31,6 +32,7 @@ def check(node: ast.Call, ctx=None) -> list:
                     description="verify=False disables SSL certificate validation, enabling man-in-the-middle attacks.",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 295",
+                    confidence=0.95,
                     code="",
                 ))
         if kw.arg == "cert_reqs":
@@ -42,6 +44,7 @@ def check(node: ast.Call, ctx=None) -> list:
                     description="cert_reqs set to CERT_NONE bypasses SSL certificate validation.",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 295",
+                    confidence=0.95,
                     code="",
                 ))
 

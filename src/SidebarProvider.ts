@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { randomBytes } from "crypto";
 
 interface Finding {
+  id?: string;
   rule_id: string;
   name: string;
   severity: string;
@@ -12,9 +13,11 @@ interface Finding {
   cwe?: string;
   file_path?: string;
   language?: string;
+  confidence?: number | null;
+  ai?: unknown; // { risk, fix, provider } from extension.ts; only the webview reads it
 }
 
-type ScanStatus = "scanning" | "ready" | "error";
+type ScanStatus = "scanning" | "ready" | "error" | "cancelled";
 
 export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "pyguard.sidebar";
@@ -22,8 +25,13 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   private _view?: vscode.WebviewView;
   private _findings?: Finding[]; // undefined until the first scan reports
   private _status?: { status: ScanStatus; message?: string };
+  private _onScanWorkspace?: () => void;
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
+
+  public onScanWorkspace(cb: () => void): void {
+    this._onScanWorkspace = cb;
+  }
 
   public resolveWebviewView(
     webviewView: vscode.WebviewView,
@@ -43,6 +51,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     webviewView.webview.onDidReceiveMessage((msg) => {
       if (msg.command === "ready") {
         this._replay();
+      } else if (msg.type === "scanWorkspace") {
+        this._onScanWorkspace?.();
       } else if (msg.command === "openFinding" && msg.file_path && msg.line) {
         vscode.workspace
           .openTextDocument(msg.file_path)
@@ -129,9 +139,19 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     padding: 8px 8px 0;
     background: var(--vscode-sideBar-background);
   }
-  .title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
   h1 { font-size: 13px; line-height: 16px; font-weight: 600; }
   #meta { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #scan {
+    flex: 1 0 100%; display: flex; align-items: center; justify-content: center; gap: 4px;
+    min-height: 24px; padding: 0 8px; border-radius: 2px; white-space: nowrap;
+    color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+    background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+  }
+  #scan:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground)); }
+  [aria-disabled="true"] { cursor: default; }
+  #scan[aria-disabled="true"]:hover { background: var(--vscode-button-secondaryBackground, var(--vscode-button-background)); }
+  #scan:focus-visible, .link:focus-visible, .toggle:focus-visible { outline-offset: 1px; }
   #bar { position: relative; height: 2px; margin: 8px -8px 0; overflow: hidden; }
   #bar::after {
     content: ""; position: absolute; inset: 0 60% 0 0;
@@ -160,26 +180,31 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   .toggle[aria-pressed="true"] .l, .toggle[aria-pressed="true"] .i { color: inherit; }
   .search { position: relative; display: block; margin-top: 8px; }
   .search .i { position: absolute; left: 4px; top: 4px; color: var(--muted); pointer-events: none; }
-  input {
+  .lowconf { display: flex; align-items: center; gap: 4px; margin-top: 8px; min-height: 24px; cursor: pointer; }
+  .lowconf input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--vscode-button-background); }
+  .vscode-dark .lowconf input, .vscode-high-contrast:not(.vscode-high-contrast-light) .lowconf input { color-scheme: dark; }
+  .search input {
     width: 100%; height: 24px; padding: 0 4px 0 24px; border-radius: 2px;
     color: var(--vscode-input-foreground); background: var(--vscode-input-background);
     border: 1px solid var(--vscode-input-border, transparent);
   }
-  input::placeholder { color: var(--vscode-input-placeholderForeground); }
+  .search input::placeholder { color: var(--vscode-input-placeholderForeground); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   .state { padding: 24px 16px; text-align: center; color: var(--muted); }
-  .state .i { width: 24px; height: 24px; }
+  .state > .i { width: 24px; height: 24px; }
   .state h2 { margin-top: 8px; font-size: 13px; line-height: 16px; font-weight: 600; color: var(--vscode-foreground); }
   .state p { margin-top: 4px; overflow-wrap: anywhere; }
-  .state.clean .i { color: var(--vscode-charts-green); }
+  .state.clean > .i { color: var(--vscode-charts-green); }
   .spin { animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .link {
+    display: inline-flex; align-items: center; gap: 4px; min-height: 24px;
     margin-top: 8px; padding: 4px 8px; border-radius: 2px; text-align: center;
     color: var(--vscode-button-foreground); background: var(--vscode-button-background);
   }
   .link:hover { background: var(--vscode-button-hoverBackground); }
+  .link .i { width: 16px; height: 16px; color: inherit; }
   .error {
     display: flex; gap: 8px; margin: 0 8px 8px; padding: 8px; border-radius: 2px;
     background: var(--vscode-inputValidation-errorBackground);
@@ -204,7 +229,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
 
   .finding { padding: 8px; border-left: 2px solid var(--sev); border-bottom: 1px solid var(--border); min-width: 0; }
   .jump { display: block; width: 100%; min-width: 0; color: inherit; }
-  .finding[data-i]:hover { background: var(--vscode-list-hoverBackground); }
+  .finding[data-id]:hover { background: var(--vscode-list-hoverBackground); }
   .row { display: flex; align-items: center; gap: 4px; }
   .sevl { font-size: 11px; font-weight: 600; }
   .row .i { color: var(--sev); }
@@ -222,7 +247,11 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   .ai { margin-top: 8px; padding: 4px 8px; border-left: 2px solid var(--vscode-textLink-foreground); }
   .ai h3 { font-size: 11px; line-height: 16px; font-weight: 600; color: var(--muted); }
   .ai p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ai .via { font-size: 11px; color: var(--muted); }
+  .more { display: block; width: 100%; min-height: 24px; padding: 4px 8px; text-align: center; color: var(--vscode-textLink-foreground); }
+  .more:hover { background: var(--vscode-list-hoverBackground); }
 
+  @media (max-height: 420px) { .head { position: static; } } /* a sticky header would fill a short panel */
   @media (prefers-reduced-motion: reduce) {
     .chev { transition: none; }
     .spin { animation: none; }
@@ -236,6 +265,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5.5 2v4c0 3.5-2.3 5.8-5.5 7-3.2-1.2-5.5-3.5-5.5-7v-4zM5.5 8l2 2 3-3.5"/></svg>
       <h1>PyGuard</h1>
       <span id="meta" role="status"></span>
+      <button type="button" id="scan"></button>
     </div>
     <div id="controls" hidden>
       <div class="toggles" role="group" aria-label="Filter by severity" id="toggles"></div>
@@ -244,6 +274,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9zM10.5 10.5l3 3"/></svg>
         <input id="q" type="search" placeholder="Filter findings" autocomplete="off" spellcheck="false">
       </label>
+      <label class="lowconf" id="low-row"><input id="low" type="checkbox"><span id="low-text"></span></label>
     </div>
     <div id="bar" aria-hidden="true"></div>
   </header>
@@ -262,17 +293,22 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       check: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13zM5 8.2l2.2 2.2L11 6',
       search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9zM10.5 10.5l3 3',
       spinner: 'M8 2a6 6 0 1 0 6 6',
+      scan: 'M2 5V2.5h3M11 2.5h3V5M14 11v2.5h-3M5 13.5H2V11M4.5 8h7',
     };
+    const FILE_CAP = 50; // rendered per file until "Show more"; search and counts always cover everything
+    const LOW_CONFIDENCE = 0.5;
 
     const saved = vscode.getState() || {};
     const state = {
       findings: null, status: null, message: '',
       active: new Set(saved.active || []), query: saved.query || '', closed: new Set(saved.closed || []),
+      hideLow: !!saved.hideLow, byId: new Map(), limits: new Map(),
     };
     const $ = (id) => document.getElementById(id);
     const content = $('content');
     const q = $('q');
     q.value = state.query;
+    $('low').checked = state.hideLow;
 
     function esc(s) {
       return String(s == null ? '' : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -287,6 +323,30 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     }
     function label(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
     function plural(n) { return n + (n === 1 ? ' finding' : ' findings'); }
+    function confidence(f) {
+      return typeof f.confidence === 'number' && f.confidence >= 0 && f.confidence <= 1 ? f.confidence : null;
+    }
+    function isLow(f) { const c = confidence(f); return c !== null && c < LOW_CONFIDENCE; }
+    // Model output, so any field can be missing or non-string.
+    function aiFields(f, keys) {
+      return f.ai ? keys.map((k) => f.ai[k]).filter((v) => typeof v === 'string' && v) : [];
+    }
+    function aiText(f) { return aiFields(f, ['risk', 'fix']).join('\\n'); }
+    function aiSource(f) { return aiFields(f, ['provider', 'model']).join(' \u00b7 '); }
+    function saveState() {
+      vscode.setState({ active: [...state.active], query: state.query, closed: [...state.closed], hideLow: state.hideLow });
+    }
+    function setFindings(list) {
+      list.forEach((f, i) => { if (f.id == null) f.id = '#' + i; });
+      state.findings = list;
+      state.byId = new Map(list.map((f) => [String(f.id), f]));
+    }
+    function scanWorkspace() {
+      if (state.status === 'scanning') return;
+      $('scan').focus(); // the empty-state button disappears when the scan starts
+      vscode.postMessage({ type: 'scanWorkspace' });
+    }
+    const scanButton = '<button type="button" class="link" id="scan-empty">' + icon('scan') + ' Scan workspace</button>';
 
     $('toggles').innerHTML = SEVERITIES.map((s) =>
       '<button type="button" class="toggle sev-' + s + '" data-sev="' + s + '" aria-pressed="false">' +
@@ -295,14 +355,19 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
 
     function matches(f, term) {
       if (state.active.size && !state.active.has(sevOf(f))) return false;
+      if (state.hideLow && isLow(f)) return false;
       if (!term) return true;
-      return [f.name, f.rule_id, f.cwe, f.description, f.code, f.file_path, f.ai_explanation, f.line]
+      return [f.name, f.rule_id, f.cwe, f.description, f.code, f.file_path, aiText(f), f.line]
         .some((v) => String(v == null ? '' : v).toLowerCase().includes(term));
     }
 
     function findingHtml(f) {
       const sev = sevOf(f);
-      const ids = [f.rule_id, f.cwe].filter(Boolean).map(esc).join(' &middot; ');
+      const c = confidence(f);
+      const ids = [f.rule_id, f.cwe, c === null ? '' : 'Confidence ' + Math.round(c * 100) + '%']
+        .filter(Boolean).map(esc).join(' &middot; ');
+      const explanation = aiText(f);
+      const source = aiSource(f);
       const inner =
         '<span class="row">' + icon(sev) + '<span class="sevl">' + label(sev) + '</span>' +
           '<span class="ln">Ln ' + esc(f.line) + '</span></span>' +
@@ -310,10 +375,11 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         (ids ? '<span class="ids">' + ids + '</span>' : '') +
         '<span class="desc">' + esc(f.description) + '</span>';
       const canOpen = f.file_path && f.file_path !== '<memory>' && f.line;
-      return '<li class="finding sev-' + sev + '"' + (canOpen ? ' data-i="' + state.findings.indexOf(f) + '"' : '') + '>' +
+      return '<li class="finding sev-' + sev + '"' + (canOpen ? ' data-id="' + esc(f.id) + '"' : '') + '>' +
         (canOpen ? '<button type="button" class="jump">' + inner + '</button>' : '<div class="jump">' + inner + '</div>') +
         (f.code ? '<pre><code>' + esc(f.code) + '</code></pre>' : '') +
-        (f.ai_explanation ? '<section class="ai"><h3>AI explanation</h3><p>' + esc(f.ai_explanation) + '</p></section>' : '') +
+        (explanation ? '<section class="ai"><h3>AI explanation</h3>' +
+          (source ? '<p class="via">' + esc(source) + '</p>' : '') + '<p>' + esc(explanation) + '</p></section>' : '') +
       '</li>';
     }
 
@@ -332,11 +398,16 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
           const parts = path.split(/[\\\\/]/);
           const base = parts.pop() || path;
           list.sort((a, b) => rank(a) - rank(b) || a.line - b.line);
+          const limit = state.limits.get(path) || FILE_CAP;
+          const hiddenCount = list.length - limit;
           return '<details class="file" data-path="' + esc(path) + '"' + (state.closed.has(path) ? '' : ' open') + '>' +
             '<summary title="' + esc(path) + '">' + icon('chevron', 'chev') +
               '<h2>' + esc(base) + (parts.length ? '<span class="dir">' + esc(parts.join('/')) + '</span>' : '') + '</h2>' +
               '<span class="count">' + list.length + '</span></summary>' +
-            '<ul>' + list.map(findingHtml).join('') + '</ul></details>';
+            '<ul>' + list.slice(0, limit).map(findingHtml).join('') +
+            (hiddenCount > 0 ? '<li><button type="button" class="more" data-path="' + esc(path) + '">Show ' +
+              Math.min(FILE_CAP, hiddenCount) + ' more (' + hiddenCount + ' hidden)</button></li>' : '') +
+            '</ul></details>';
         }).join('');
     }
 
@@ -344,10 +415,12 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       return '<div class="state ' + cls + '">' + iconName + '<h2>' + esc(title) + '</h2>' + body + '</div>';
     }
 
+    let lastHtml = null;
     function render() {
       const findings = state.findings || [];
       const scanning = state.status === 'scanning';
       const failed = state.status === 'error';
+      const cancelled = state.status === 'cancelled';
       const term = state.query.trim().toLowerCase();
 
       const counts = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -360,22 +433,36 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         b.disabled = !counts[s] && !state.active.has(s); // stays enabled so a stale filter can be cleared
       });
       $('controls').hidden = !findings.length;
+      const lowCount = findings.filter(isLow).length;
+      $('low-row').hidden = !lowCount;
+      $('low-text').textContent = 'Hide below 50% confidence (' + lowCount + ')';
+      const scan = $('scan');
+      if (scan.getAttribute('aria-disabled') !== String(scanning)) {
+        scan.innerHTML = scanning ? icon('spinner', 'spin') + ' Scanning...' : icon('scan') + ' Scan workspace';
+        scan.setAttribute('aria-disabled', String(scanning)); // not disabled: that would drop keyboard focus mid-scan
+      }
+      $('meta').classList.toggle('sr', scanning); // the button says it; the live region still announces
       $('bar').classList.toggle('on', scanning);
 
       const shown = findings.filter((f) => matches(f, term));
       $('meta').textContent = scanning ? 'Scanning...'
         : failed ? 'Scan failed'
+        : cancelled ? 'Scan cancelled'
         : state.findings === null ? ''
         : !findings.length ? 'Clean'
         : shown.length === findings.length ? plural(findings.length)
         : shown.length + ' of ' + findings.length;
 
       // Keep keyboard position across the AI enrichment re-render.
-      const focused = document.activeElement && document.activeElement.closest('.finding[data-i]');
-      const focusIndex = focused ? focused.dataset.i : null;
+      const focused = document.activeElement && document.activeElement.closest('.finding[data-id]');
+      const focusId = focused ? focused.dataset.id : null;
 
       let html = '';
-      if (failed) {
+      if (cancelled) {
+        html += '<div class="error" role="status">' + icon('high') + '<div><h2>Scan cancelled</h2><p>' +
+          esc(state.message || 'The scan did not finish.') +
+          (findings.length ? ' Files not reached keep their last results.' : '') + '</p></div></div>';
+      } else if (failed) {
         html += '<div class="error" role="alert">' + icon('high') + '<div><h2>Scan failed</h2><p>' +
           esc(state.message || 'PyGuard could not complete the scan.') +
           (findings.length ? ' Results below are from the last completed scan.' : '') + '</p></div></div>';
@@ -385,19 +472,22 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
           : stateHtml(icon('search'), '', 'No findings match', '<p>Change the search or severity filters.</p>' +
             '<button type="button" class="link" id="clear">Clear filters</button>');
       } else if (scanning) {
-        html += stateHtml(icon('spinner', 'spin'), '', 'Scanning', '<p>' + esc(state.message || 'Checking the active file.') + '</p>');
-      } else if (!failed) {
+        html += stateHtml(icon('spinner', 'spin'), '', 'Scanning', '<p>' + esc(state.message || 'Checking files.') + '</p>');
+      } else if (!failed && !cancelled) {
         html += state.findings === null
-          ? stateHtml(icon('shield'), '', 'No scan yet', '<p>Save a file or run PyGuard: Analyze to see results.</p>')
-          : stateHtml(icon('check'), 'clean', 'No vulnerabilities found', '<p>The last scan reported 0 findings.</p>');
+          ? stateHtml(icon('shield'), '', 'No scan yet', '<p>Save a file or scan the whole workspace.</p>' + scanButton)
+          : stateHtml(icon('check'), 'clean', 'No vulnerabilities found', '<p>The last scan reported 0 findings.</p>' + scanButton);
       }
-      content.innerHTML = html;
-
-      if (focusIndex !== null) {
-        const again = content.querySelector('.finding[data-i="' + focusIndex + '"] .jump');
-        if (again) again.focus();
+      // Status updates can be frequent during a workspace scan; identical markup must not rebuild the DOM.
+      if (html !== lastHtml) {
+        lastHtml = html;
+        content.innerHTML = html;
+        if (focusId !== null) {
+          const again = content.querySelector('.finding[data-id="' + CSS.escape(focusId) + '"] .jump');
+          if (again) again.focus();
+        }
       }
-      vscode.setState({ active: [...state.active], query: state.query, closed: [...state.closed] });
+      saveState();
     }
 
     $('toggles').addEventListener('click', (e) => {
@@ -408,32 +498,48 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       render();
     });
     q.addEventListener('input', () => { state.query = q.value; render(); });
+    $('low').addEventListener('change', () => { state.hideLow = $('low').checked; render(); });
+    $('scan').addEventListener('click', scanWorkspace);
 
     content.addEventListener('click', (e) => {
       if (e.target.closest('#clear')) {
         state.active.clear();
         state.query = q.value = '';
+        state.hideLow = $('low').checked = false;
         render();
         q.focus();
         return;
       }
-      const el = e.target.closest('.finding[data-i]');
+      if (e.target.closest('#scan-empty')) { scanWorkspace(); return; }
+      const more = e.target.closest('.more');
+      if (more) {
+        const path = more.dataset.path;
+        const limit = state.limits.get(path) || FILE_CAP;
+        state.limits.set(path, limit + FILE_CAP);
+        render();
+        const group = [...content.querySelectorAll('.file')].find((d) => d.dataset.path === path);
+        const next = group && group.querySelectorAll('ul > li')[limit];
+        const target = next && next.querySelector('button');
+        if (target) target.focus();
+        return;
+      }
+      const el = e.target.closest('.finding[data-id]');
       if (!el || (e.detail && String(window.getSelection()))) return; // dragging to copy code is not a jump; keyboard clicks have detail 0
-      const f = state.findings[Number(el.dataset.i)];
+      const f = state.byId.get(el.dataset.id);
       vscode.postMessage({ command: 'openFinding', file_path: f.file_path, line: f.line, col: f.col || 0 });
     });
     // toggle does not bubble; capture it to remember collapsed files across renders.
     content.addEventListener('toggle', (e) => {
       const path = e.target.dataset && e.target.dataset.path;
-      if (path === undefined) return;
+      if (path === undefined || e.target.open !== state.closed.has(path)) return; // render-time toggle events change nothing
       if (e.target.open) state.closed.delete(path); else state.closed.add(path);
-      vscode.setState({ active: [...state.active], query: state.query, closed: [...state.closed] });
+      saveState();
     }, true);
 
     window.addEventListener('message', (event) => {
       const msg = event.data;
       if (msg.command === 'updateFindings') {
-        state.findings = Array.isArray(msg.findings) ? msg.findings : [];
+        setFindings(Array.isArray(msg.findings) ? msg.findings : []);
         render();
       } else if (msg.command === 'setStatus') {
         state.status = msg.status;

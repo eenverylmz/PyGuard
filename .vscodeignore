@@ -30,3 +30,7 @@ db.sqlite3
 html/**
 *.vsix
 .claude/**
+.github/**
+pyproject.toml
+requirements-dev.txt
+.gitleaksignore

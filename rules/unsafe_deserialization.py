@@ -1,5 +1,6 @@
 import ast
 from core.AST_parser import resolve_call_name
+from core import taint
 from core.result import Vulnerability
 
 RULE_ID = "PYG022"
@@ -32,5 +33,6 @@ def check(node: ast.Call, ctx=None) -> list:
         description="Deserializing untrusted data can lead to arbitrary code execution. Use json for safe serialization.",
         line=getattr(node, "lineno", 1),
         cwe="CWE 502",
+        confidence=taint.arg_confidence(node, ctx),
         code="",
     )]

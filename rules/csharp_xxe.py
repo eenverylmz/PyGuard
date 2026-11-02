@@ -116,7 +116,7 @@ def check(node, ctx=None) -> list:
                     code=snippet,
                     cwe=CWE,
                     language="csharp",
-                    confidence=0.9,
+                    confidence=0.6,
                     file_path="",
                 ))
                 break
@@ -138,7 +138,7 @@ def check(node, ctx=None) -> list:
                     code=snippet,
                     cwe=CWE,
                     language="csharp",
-                    confidence=0.7,
+                    confidence=0.5,
                     file_path="",
                 ))
 

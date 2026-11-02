@@ -1,5 +1,6 @@
 import ast
 from core.AST_parser import resolve_call_name
+from core import taint
 from core.result import Vulnerability
 
 RULE_ID = "PYG026"
@@ -15,5 +16,6 @@ def check(node: ast.Call, ctx=None) -> list:
         description="os.popen() executes shell commands and is vulnerable to command injection. Use subprocess with shell=False.",
         line=getattr(node, "lineno", 1),
         cwe="CWE 78",
+        confidence=taint.arg_confidence(node, ctx),
         code="",
     )]

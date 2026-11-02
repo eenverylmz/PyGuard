@@ -1,5 +1,6 @@
 import ast
 from core.AST_parser import resolve_call_name
+from core import taint
 from core.result import Vulnerability
 
 RULE_ID = "PYG023"
@@ -17,7 +18,10 @@ def check(node: ast.Call, ctx=None) -> list:
 
     if name not in _TEMPLATE_CALLS | _TEMPLATE_STRING_CALLS:
         return []
-    if not node.args or not _is_dynamic(node.args[0]):
+    if not node.args:
+        return []
+    confidence = taint.arg_confidence(node, ctx)
+    if confidence == taint.CONSTANT or (confidence == taint.UNKNOWN and not _is_dynamic(node.args[0])):
         return []
 
     return [Vulnerability(
@@ -27,5 +31,6 @@ def check(node: ast.Call, ctx=None) -> list:
         description="Template created from dynamic/string input can lead to server-side template injection.",
         line=getattr(node, "lineno", 1),
         cwe="CWE 1336",
+        confidence=confidence,
         code="",
     )]

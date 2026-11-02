@@ -15,19 +15,19 @@ import json
 import urllib.request
 import urllib.error
 
-_OLLAMA_URL = "http://localhost:11434"
-_DEFAULT_MODEL = "llama3.2"
+from ai.client import DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, _err
+
 _TIMEOUT_S = 120  # src/extension.ts AI_KILL_MS must stay above this
 
 
 def _get_model() -> str:
     import os
-    return os.environ.get("PYGUARD_OLLAMA_MODEL", _DEFAULT_MODEL)
+    return os.environ.get("PYGUARD_OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL
 
 
 def _get_url() -> str:
     import os
-    return os.environ.get("PYGUARD_OLLAMA_URL", _OLLAMA_URL)
+    return os.environ.get("PYGUARD_OLLAMA_URL") or DEFAULT_OLLAMA_URL
 
 
 def _check_ollama() -> tuple[bool, str]:
@@ -100,7 +100,7 @@ def explain_batch(findings: list) -> list[dict]:
 
     running, msg = _check_ollama()
     if not running:
-        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ {msg}"}]
+        return _err(msg)
 
     items = []
     for i, v in enumerate(findings, start=1):
@@ -127,7 +127,7 @@ def explain_batch(findings: list) -> list[dict]:
         # The whole JSON array must fit, or the reply is cut off mid-string
         raw = _call_ollama(prompt, num_predict=min(4096, 256 * len(findings) + 256))
         if not raw:
-            return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": "⚠️ Empty Ollama response"}]
+            return _err("Empty Ollama response")
 
         # Strip code fences if model wraps in ```
         raw = raw.strip()
@@ -135,13 +135,10 @@ def explain_batch(findings: list) -> list[dict]:
             lines = raw.split("\n")
             raw = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
 
-        data = json.loads(raw)
-        if isinstance(data, list):
-            return data
-        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ Unexpected format: {str(data)[:100]}"}]
+        return json.loads(raw)  # ai/client.py checks the shape
     except json.JSONDecodeError:
-        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": "⚠️ Ollama reply was not valid JSON (possibly cut off)"}]
+        return _err("Ollama reply was not valid JSON (possibly cut off)")
     except urllib.error.URLError as e:
-        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ Ollama unreachable: {e.reason}"}]
+        return _err(f"Ollama unreachable: {e.reason}")
     except Exception as e:
-        return [{"index": 0, "risk": "", "fix": "", "example": "", "notes": f"⚠️ AI error: {e}"}]
+        return _err(f"AI error: {e}")

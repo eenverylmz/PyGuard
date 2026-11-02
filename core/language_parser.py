@@ -36,8 +36,10 @@ EXT_MAP = {
     ".mjs":  "javascript",
     ".cjs":  "javascript",
     ".jsx":  "javascript",
-    ".ts":   "javascript",
-    ".tsx":  "javascript",
+    ".ts":   "typescript",
+    ".tsx":  "typescript",
+    ".mts":  "typescript",
+    ".cts":  "typescript",
     ".java": "java",
     ".php":  "php",
     ".phtml": "php",
@@ -63,8 +65,8 @@ LANG_ALIASES = {
     "node":            "javascript",
     "nodejs":          "javascript",
     "javascriptreact": "javascript",
-    "typescript":      "javascript",
-    "typescriptreact": "javascript",
+    "typescript":      "typescript",
+    "typescriptreact": "typescript",
     "java":    "java",
     "php":     "php",
     "go":      "go",
@@ -73,6 +75,14 @@ LANG_ALIASES = {
 
 
 _NO_PARSER = "parser unavailable (is {} installed? pip install -r requirements.txt)"
+_NO_GRAMMAR = ("AST analysis was skipped because the {} grammar is missing, "
+               "only the regex scan ran (pip install -r requirements.txt)")
+_GRAMMARS = {
+    "javascript": "tree-sitter-javascript",
+    "typescript": "tree-sitter-typescript",
+    "java":       "tree-sitter-java",
+    "go":         "tree-sitter-go",
+}
 
 
 def _detect_language(file_path: str, language: str) -> str:
@@ -109,7 +119,11 @@ def parse_source(source_code: str, file_path: str = "<memory>",
     Parse source code using the appropriate parser.
     Returns a ParseResult with the tree and metadata.
     """
+    import os
+    ext = os.path.splitext(file_path)[1].lower()
     lang = _detect_language(file_path, language)
+    if lang == "javascript" and ext in (".ts", ".tsx", ".mts", ".cts"):
+        lang = "typescript"  # the extension sends "javascript" for TS; the JS grammar errors on type syntax
     source_bytes = bytes(source_code, "utf8") if isinstance(source_code, str) else source_code
 
     if lang == "python":
@@ -157,5 +171,21 @@ def parse_source(source_code: str, file_path: str = "<memory>",
             error=None if tree else _NO_PARSER.format("tree-sitter-c-sharp"),
         )
 
+    # A missing grammar leaves tree None, so these fall through to the regex scanners.
+    tree = None
+    if lang == "javascript":
+        from core.javascript_parser import parse as js_parse
+        tree = js_parse(source_code)
+    elif lang == "typescript":
+        from core.typescript_parser import parse as ts_parse
+        tree = ts_parse(source_code, tsx=ext == ".tsx" or language.lower().strip() == "typescriptreact")
+    elif lang == "java":
+        from core.java_parser import parse as java_parse
+        tree = java_parse(source_code)
+    elif lang == "go":
+        from core.go_parser import parse as go_parse
+        tree = go_parse(source_code)
+
     # No parser for this language: the generic scanners work on the raw text.
-    return ParseResult(language=lang, tree=None, source_bytes=source_bytes, source_code=source_code)
+    error = _NO_GRAMMAR.format(_GRAMMARS[lang]) if lang in _GRAMMARS and tree is None else None
+    return ParseResult(language=lang, tree=tree, source_bytes=source_bytes, source_code=source_code, error=error)

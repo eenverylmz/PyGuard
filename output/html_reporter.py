@@ -1,10 +1,12 @@
 import base64
 import hashlib
 import html
+import itertools
 import os
 from datetime import datetime
 
 SEVERITIES = ("critical", "high", "medium", "low")
+LOW_CONFIDENCE = 0.5
 
 # One 16px grid and one stroke style (set in CSS); the shape carries severity without colour.
 ICONS = {
@@ -80,6 +82,8 @@ input[type="search"] {
   background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
 }
 input::placeholder { color: var(--muted); opacity: 1; }
+.lowconf { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; cursor: pointer; }
+.lowconf input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 #status { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .banner { display: flex; gap: 8px; padding: 8px 12px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); font-size: 13px; overflow-wrap: anywhere; }
@@ -144,6 +148,7 @@ JS = """
   var items = document.querySelectorAll('.finding');
   var status = document.getElementById('status');
   var empty = document.getElementById('no-results');
+  var low = document.getElementById('low');
 
   function apply() {
     var active = buttons.filter(function (b) { return b.getAttribute('aria-pressed') === 'true'; })
@@ -155,6 +160,7 @@ JS = """
       var n = 0;
       [].forEach.call(g.querySelectorAll('.finding'), function (li) {
         var ok = (!active.length || active.indexOf(li.dataset.sev) !== -1) &&
+          !(low && low.checked && li.dataset.low) &&
           (!term || path.indexOf(term) !== -1 || li.textContent.toLowerCase().indexOf(term) !== -1);
         li.hidden = !ok;
         if (ok) n++;
@@ -175,8 +181,10 @@ JS = """
     });
   });
   q.addEventListener('input', apply);
+  if (low) low.addEventListener('change', apply);
   document.getElementById('clear').addEventListener('click', function () {
     q.value = '';
+    if (low) low.checked = false;
     buttons.forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
     apply();
     q.focus();
@@ -203,6 +211,17 @@ def _text(value) -> str:
 
 def _icon(name: str, cls: str = "") -> str:
     return f'<svg class="i {cls}" viewBox="0 0 16 16" aria-hidden="true">{ICONS[name]}</svg>'
+
+
+def _confidence(v):
+    """A float in 0..1, or None when the rule did not set one."""
+    c = getattr(v, "confidence", None)
+    return c if isinstance(c, (int, float)) and 0 <= c <= 1 else None
+
+
+def _is_low(v) -> bool:
+    conf = _confidence(v)
+    return conf is not None and conf < LOW_CONFIDENCE
 
 
 def _severity(v) -> str:
@@ -242,10 +261,15 @@ def _ai_html(ai) -> str:
 
 def _finding_html(v, ai) -> str:
     sev = _severity(v)
-    ids = [getattr(v, "rule_id", ""), getattr(v, "cwe", ""), f"line {getattr(v, 'line', '?')}", getattr(v, "language", "")]
+    conf = _confidence(v)
+    ids = [
+        getattr(v, "rule_id", ""), getattr(v, "cwe", ""), f"line {getattr(v, 'line', '?')}", getattr(v, "language", ""),
+        "" if conf is None else f"Confidence {round(conf * 100)}%",
+    ]
     ids = " · ".join(_e(x) for x in ids if x)
     code = getattr(v, "code", "")
-    return f"""<li class="finding {sev}" data-sev="{sev}">
+    low = ' data-low="1"' if _is_low(v) else ""
+    return f"""<li class="finding {sev}" data-sev="{sev}"{low}>
 <div class="line1"><span class="sev">{_icon(sev)}{sev.capitalize()}</span><h3>{_e(getattr(v, "name", ""))}</h3></div>
 <p class="ids">{ids}</p>
 <p class="desc">{_e(getattr(v, "description", ""))}</p>
@@ -268,8 +292,11 @@ def generate_html_report(findings: list, ai_results: list = None, output_path: s
 
     severity_counts = dict.fromkeys(SEVERITIES, 0)
     by_file = {}
-    for i, v in enumerate(findings, start=1):  # ai index is 1-based on the original order
+    ai_index = itertools.count(1)
+    for v in findings:
         severity_counts[_severity(v)] += 1
+        # ai index is 1-based over the findings sent to the model, and PYGERR is never sent.
+        i = 0 if getattr(v, "rule_id", "") == "PYGERR" else next(ai_index)
         by_file.setdefault(getattr(v, "file_path", None) or "<memory>", []).append((i, v))
 
     def rank(item):
@@ -294,6 +321,12 @@ def generate_html_report(findings: list, ai_results: list = None, output_path: s
         for m in dict.fromkeys(ai_errors)
     )
 
+    low_count = sum(map(_is_low, findings))
+    low_filter = (
+        f'<label class="lowconf"><input type="checkbox" id="low">Hide below 50% confidence ({low_count})</label>'
+        if low_count else ""
+    )
+
     if findings:
         body = f"""<section aria-labelledby="summary-h">
 <h2 id="summary-h" class="sr">Summary by severity</h2>
@@ -301,6 +334,7 @@ def generate_html_report(findings: list, ai_results: list = None, output_path: s
 </section>
 <div class="toolbar">
 <label class="search"><span class="sr">Search findings</span>{_icon("search")}<input type="search" id="q" placeholder="Search rule, file, code" autocomplete="off"></label>
+{low_filter}
 <p id="status" role="status">Showing {len(findings)} of {len(findings)}</p>
 </div>
 {banners}

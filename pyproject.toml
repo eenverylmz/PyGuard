@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyguard"
+version = "1.3.0"
+description = "AST-based security vulnerability scanner for Python and other languages"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"  # tomllib
+dependencies = [
+    "python-dotenv~=1.2",
+    "requests~=2.33",
+    "tree-sitter~=0.25.2",
+    "tree-sitter-c~=0.24.2",
+    "tree-sitter-cpp~=0.23.4",
+    "tree-sitter-c-sharp~=0.23.1",
+    "tree-sitter-javascript~=0.25.0",
+    "tree-sitter-typescript~=0.23.2",
+    "tree-sitter-java~=0.23.5",
+    "tree-sitter-go~=0.25.0",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai~=1.73"]
+
+[project.scripts]
+pyguard = "cli:main"
+
+[tool.setuptools]
+py-modules = ["cli"]
+# Listed by hand: ai/ and output/ have no __init__.py, and rules/ is found through pkgutil at run time.
+packages = ["ai", "core", "engine", "output", "rules"]

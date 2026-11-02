@@ -73,7 +73,7 @@ def check(node, ctx=None) -> list:
                     code=snippet,
                     cwe=CWE,
                     language="csharp",
-                    confidence=0.85,
+                    confidence=0.8,
                     file_path="",
                 ))
 
@@ -92,7 +92,7 @@ def check(node, ctx=None) -> list:
                 code=snippet,
                 cwe=CWE,
                 language="csharp",
-                confidence=0.85,
+                confidence=0.8,
                 file_path="",
             ))
 

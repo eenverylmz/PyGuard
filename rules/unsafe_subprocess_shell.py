@@ -1,4 +1,5 @@
 import ast
+from core import taint
 from core.result import Vulnerability
 from core.AST_parser import resolve_call_name
 
@@ -31,6 +32,7 @@ def check(node, ctx=None):
                     description="Using subprocess with shell=True may lead to command injection vulnerabilities.",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 78",
+                    confidence=taint.arg_confidence(node, ctx),
                     code=""
                 )
             )

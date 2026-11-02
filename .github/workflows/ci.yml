@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        run: |
+          pip install -r requirements-dev.txt
+          pip install .
+          npm ci
+      - name: Tests
+        # Needs node_modules: the extension tests skip without tsc.
+        run: pytest tests  # bare pytest would also collect the vulnerable samples/test_*.py
+      - name: Scan samples
+        # The samples are vulnerable on purpose, so exit 1 is expected; exit 2 is a real failure.
+        run: pyguard samples --sarif pyguard.sarif || test $? -eq 1
+      - name: Check SARIF
+        run: python -c "import json; assert json.load(open('pyguard.sarif'))['version'] == '2.1.0'"
+      - name: Type-check extension
+        run: npx tsc -p tsconfig.json --noEmit

@@ -61,6 +61,20 @@ def _walk_after(root, position: int):
         stack.extend(reversed(n.children))
 
 
+def _reachable_end(free_node, function) -> int:
+    """Byte where the code after the free stops being reachable: the end of the first return it must hit."""
+    # shortcut: only return/throw end a path; goto, exit() and abort() do not, add them if they cause noise
+    node = free_node
+    while node != function:
+        parent = node.parent
+        if parent.type in ("compound_statement", "case_statement"):
+            for sibling in parent.named_children:
+                if sibling.start_byte >= node.end_byte and sibling.type in ("return_statement", "throw_statement"):
+                    return sibling.end_byte
+        node = parent
+    return function.end_byte
+
+
 def _is_deref(n) -> bool:
     """True when pointer node n is read through, not merely tested or overwritten."""
     parent = n.parent
@@ -80,15 +94,15 @@ def _find_uses_after(free_node, source_bytes: bytes, var_name: str, free_line: i
     if function is None:
         return results
 
-    reassigned_at = None
+    limit = _reachable_end(free_node, function)
     for n in _walk_after(function, free_node.end_byte):
-        if reassigned_at is not None and n.start_byte >= reassigned_at:
+        if n.start_byte >= limit:
             break
         if n.type not in _POINTER_NODES or _text(n, source_bytes) != var_name:
             continue
         parent = n.parent
         if parent.type == "assignment_expression" and parent.child_by_field_name("left") == n:
-            reassigned_at = parent.end_byte  # the right-hand side still sees the freed pointer
+            limit = parent.end_byte  # the right-hand side still sees the freed pointer
             continue
         if not _is_deref(n):
             continue

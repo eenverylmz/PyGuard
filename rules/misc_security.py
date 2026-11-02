@@ -17,6 +17,7 @@ def check(node: ast.Call, ctx=None) -> list:
                     description="urllib.urlretrieve can be used for SSRF or arbitrary file write. Validate URLs before use.",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 918",
+                    confidence=0.6,
                     code="",
                 ))
 
@@ -30,6 +31,7 @@ def check(node: ast.Call, ctx=None) -> list:
                     description=f"tempfile.{node.func.attr}() creates predictable filenames vulnerable to race conditions. Use mkstemp().",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 377",
+                    confidence=0.9,
                     code="",
                 ))
 
@@ -42,6 +44,7 @@ def check(node: ast.Call, ctx=None) -> list:
             description="input() captures raw user input. Always validate and sanitize before use in queries, commands, or file operations.",
             line=getattr(node, "lineno", 1),
             cwe="CWE 20",
+            confidence=0.3,
             code="",
         ))
 

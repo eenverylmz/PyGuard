@@ -38,6 +38,7 @@ def check(node: ast.Call, ctx=None) -> list:
                 description=f"{cipher} is considered cryptographically weak. Use AES-256-GCM or ChaCha20-Poly1305.",
                 line=getattr(node, "lineno", 1),
                 cwe="CWE 327",
+                confidence=0.7,
                 code="",
             ))
             break
@@ -53,6 +54,7 @@ def check(node: ast.Call, ctx=None) -> list:
                 description="ECB mode does not provide semantic security. Use CBC, CTR, or GCM mode.",
                 line=getattr(node, "lineno", 1),
                 cwe="CWE 327",
+                confidence=0.95,
                 code="",
             ))
             break

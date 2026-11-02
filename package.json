@@ -33,12 +33,16 @@
         "icon": "$(shield)"
       },
       {
+        "command": "pyguard.scanWorkspace",
+        "title": "PyGuard: Scan Workspace"
+      },
+      {
         "command": "pyguard.setApiKey",
-        "title": "PyGuard: Set Gemini API Key"
+        "title": "PyGuard: Set AI API Key"
       },
       {
         "command": "pyguard.clearApiKey",
-        "title": "PyGuard: Clear Gemini API Key"
+        "title": "PyGuard: Clear AI API Key"
       },
       {
         "command": "pyguard.selectProvider",
@@ -94,10 +98,11 @@
           "type": "string",
           "scope": "machine",
           "default": "ollama",
-          "enum": ["ollama", "gemini"],
+          "enum": ["ollama", "gemini", "openrouter"],
           "enumDescriptions": [
             "Local LLM via Ollama (no API key needed)",
-            "Google Gemini cloud API (requires API key)"
+            "Google Gemini cloud API (requires API key)",
+            "OpenRouter cloud API (requires API key)"
           ],
           "description": "AI backend for vulnerability explanations."
         },
@@ -116,6 +121,18 @@
           "type": "string",
           "default": "models/gemini-2.5-flash-lite",
           "description": "Gemini model name (only used when provider is gemini)."
+        },
+        "pyguard.openrouterModel": {
+          "type": "string",
+          "default": "openrouter/auto",
+          "description": "OpenRouter model name (only used when provider is openrouter)."
+        },
+        "pyguard.minConfidence": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Hide findings below this confidence (0 to 1). 0 shows everything. A min_confidence in .pyguard.toml applies on top of this."
         }
       }
     }

@@ -1,4 +1,5 @@
 import ast
+from core import taint
 from core.result import Vulnerability
 from core.AST_parser import resolve_call_name
 
@@ -65,7 +66,8 @@ def check(node, ctx=None):
         return findings
 
     first_arg = node.args[0]
-    if _arg_is_dynamic(first_arg):
+    confidence = taint.arg_confidence(node, ctx)
+    if confidence == taint.TAINTED or (confidence == taint.UNKNOWN and _arg_is_dynamic(first_arg)):
         findings.append(
             Vulnerability(
                 rule_id=RULE_ID,
@@ -78,6 +80,7 @@ def check(node, ctx=None):
                 ),
                 line=getattr(node, "lineno", 1),
                 cwe="CWE-918",
+                confidence=confidence,
                 code="",
             )
         )

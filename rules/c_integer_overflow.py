@@ -71,7 +71,7 @@ def check(node, ctx=None) -> list:
             code=_get_snippet(node, source_bytes),
             cwe=CWE,
             language="c",
-            confidence=0.85,
+            confidence=0.2,
             file_path="",
         ))
         return findings
@@ -93,7 +93,7 @@ def check(node, ctx=None) -> list:
                 code=snippet,
                 cwe=CWE,
                 language="c",
-                confidence=0.75,
+                confidence=0.5,
                 file_path="",
             ))
 

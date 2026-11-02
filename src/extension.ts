@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import * as cp from "child_process";
 import * as path from "path";
-import { ensureApiKey, setApiKey, clearApiKey, selectProvider } from "./aiKey";
+import { CLOUD_PROVIDERS, currentProvider, ensureApiKey, setApiKey, clearApiKey, selectProvider } from "./aiKey";
 import { PyGuardSidebarProvider } from "./SidebarProvider";
 
 // ── Diagnostics ────────────────────────────────────────────────────────────────
@@ -35,7 +35,7 @@ function severityToDiagnostic(severity: string): vscode.DiagnosticSeverity {
 
 interface InflightScan {
   tag: number;
-  settle: (error: string | null, findings?: Finding[]) => void;
+  settle: (error: string | null, findings?: Finding[], hidden?: number) => void;
 }
 
 let _bridge: cp.ChildProcess | null = null;
@@ -91,13 +91,15 @@ function onBridgeLine(line: string) {
     return;
   }
   if (!_inflight) return;
+  // A tag that differs is the late answer to a request that already gave up.
+  if (resp._tag !== undefined && resp._tag !== _inflight.tag) return;
   if (resp.error) {
-    _inflight.settle(String(resp.error));
-  } else if (resp._tag === _inflight.tag) {
-    if (Array.isArray(resp.findings)) _inflight.settle(null, resp.findings);
-    else _inflight.settle("the Python bridge sent an unexpected response");
+    _inflight.settle(String(resp.error));  // e.g. an invalid .pyguard.toml
+  } else if (Array.isArray(resp.findings)) {
+    _inflight.settle(null, resp.findings, resp.hidden);
+  } else {
+    _inflight.settle("the Python bridge sent an unexpected response");
   }
-  // Any other tag is the late answer to a request that already gave up.
 }
 
 export function killBridge() {
@@ -148,7 +150,10 @@ interface Finding {
   cwe?: string;
   file_path?: string;
   language?: string;
-  ai_explanation?: string;
+  confidence?: number | null;
+  id?: string;  // unique within what the sidebar shows, set by withIds
+  suppressible?: boolean;  // false: vscode_bridge.py found a directive above this line would not work
+  ai?: { risk: string; fix: string; provider: string };
 }
 
 let _busying = false;
@@ -166,6 +171,49 @@ const LANGUAGE_MAP: Record<string, string> = {
   c: "c", cpp: "cpp", csharp: "csharp",
 };
 
+// One bridge request. The caller holds _busying, as the bridge answers one at a time.
+function requestScan(
+  source: string,
+  fileName: string,
+  language: string,
+  context: vscode.ExtensionContext,
+  done: (error: string | null, findings: Finding[], hidden: number) => void,
+  scanRoot?: string
+): void {
+  const tag = ++_nextTag;
+
+  const settle = (error: string | null, findings: Finding[] = [], hidden = 0) => {
+    clearTimeout(timer);
+    _inflight = null;
+    done(error, findings, hidden);
+  };
+
+  const timer = setTimeout(() => {
+    killBridge();  // a stuck analysis would otherwise delay every later scan
+    settle(`analysis timed out after ${BRIDGE_TIMEOUT_MS / 1000}s`);
+  }, BRIDGE_TIMEOUT_MS);
+
+  _inflight = { tag, settle };
+
+  try {
+    const b = getBridge(getPythonPath(), getBridgePath(context));
+    const min_confidence = vscode.workspace.getConfiguration("pyguard").get<number>("minConfidence") ?? 0;
+    b.stdin!.write(JSON.stringify({
+      source, file_path: fileName, language, min_confidence, scan_root: scanRoot, _tag: tag,
+    }) + "\n");
+  } catch (e) {
+    settle(`could not start the Python bridge (${e instanceof Error ? e.message : e})`);
+  }
+}
+
+function runQueued(context: vscode.ExtensionContext, sidebar: PyGuardSidebarProvider) {
+  const next = _queued.entries().next();
+  if (!next.done) {
+    _queued.delete(next.value[0]);
+    runAnalysis(next.value[1], context, sidebar);
+  }
+}
+
 function runAnalysis(
   document: vscode.TextDocument,
   context: vscode.ExtensionContext,
@@ -180,35 +228,13 @@ function runAnalysis(
 
   const source = document.getText();
   const language = LANGUAGE_MAP[document.languageId] ?? "generic";
-  const tag = ++_nextTag;
 
-  const settle = (error: string | null, findings: Finding[] = []) => {
-    clearTimeout(timer);
-    _inflight = null;
+  requestScan(source, document.fileName, language, context, (error, findings, hidden) => {
     _busying = false;
     if (error) reportScanFailure(error, sidebar);
-    else showFindings(document, source, findings, context, sidebar);
-
-    const next = _queued.entries().next();
-    if (!next.done) {
-      _queued.delete(next.value[0]);
-      runAnalysis(next.value[1], context, sidebar);
-    }
-  };
-
-  const timer = setTimeout(() => {
-    killBridge();  // a stuck analysis would otherwise delay every later scan
-    settle(`analysis timed out after ${BRIDGE_TIMEOUT_MS / 1000}s`);
-  }, BRIDGE_TIMEOUT_MS);
-
-  _inflight = { tag, settle };
-
-  try {
-    const b = getBridge(getPythonPath(), getBridgePath(context));
-    b.stdin!.write(JSON.stringify({ source, file_path: document.fileName, language, _tag: tag }) + "\n");
-  } catch (e) {
-    settle(`could not start the Python bridge (${e instanceof Error ? e.message : e})`);
-  }
+    else showFindings(document, source, findings, hidden, context, sidebar);
+    runQueued(context, sidebar);
+  });
 }
 
 // A failed scan says nothing about the file, so its old diagnostics stay.
@@ -230,18 +256,9 @@ function utf16Col(lines: string[], line: number, byteCol: number): number {
   return Buffer.from(text, "utf8").subarray(0, byteCol).toString("utf8").length;
 }
 
-function showFindings(
-  document: vscode.TextDocument,
-  source: string,
-  findings: Finding[],
-  context: vscode.ExtensionContext,
-  sidebar: PyGuardSidebarProvider
-) {
-  _failureShown = false;
-  cancelAi();
+function toDiagnostics(source: string, findings: Finding[]): vscode.Diagnostic[] {
   const lines = source.split("\n");
-
-  const diagnostics = findings.map((f) => {
+  return findings.map((f) => {
     const ln = Math.max(0, (f.line ?? 1) - 1);
     const endLn = f.end_line ? f.end_line - 1 : ln;
     const col = utf16Col(lines, ln, f.col ?? 0);
@@ -254,28 +271,248 @@ function showFindings(
     diag.code = f.rule_id;
     return diag;
   });
+}
 
-  diagnosticCollection.set(document.uri, diagnostics);
-  sidebar.updateFindings(findings);
+// "rule:line" (0-based) of findings whose suppress comment would not work, by document.
+const _noSuppress = new Map<string, Set<string>>();
+
+function publishDiagnostics(uri: vscode.Uri, source: string, findings: Finding[]) {
+  diagnosticCollection.set(uri, toDiagnostics(source, findings));
+  _noSuppress.set(uri.toString(), new Set(
+    findings.filter((f) => f.suppressible === false).map((f) => `${f.rule_id}:${f.line - 1}`)
+  ));
+}
+
+function hiddenNote(hidden: number): string {
+  return hidden > 0 ? `, ${hidden} hidden by .pyguard.toml` : "";
+}
+
+function withIds(findings: Finding[]): Finding[] {
+  return findings.map((f, i) => ({ ...f, id: `${f.rule_id}:${f.line}:${f.col}:${i}` }));
+}
+
+// The last workspace scan by file. A later single-file scan refreshes its entry, so the
+// sidebar keeps the whole list instead of collapsing to that one file.
+let _workspace: Map<string, Finding[]> | null = null;
+
+function showFindings(
+  document: vscode.TextDocument,
+  source: string,
+  findings: Finding[],
+  hidden: number,
+  context: vscode.ExtensionContext,
+  sidebar: PyGuardSidebarProvider
+) {
+  _failureShown = false;
+  cancelAi();
+
+  publishDiagnostics(document.uri, source, findings);
+  _workspace?.set(document.fileName, findings);
+  const shown = withIds(_workspace ? [..._workspace.values()].flat() : findings);
+  sidebar.updateFindings(shown);
   sidebar.setStatus("ready");
 
   if (findings.length > 0) {
     // Async AI — non-blocking
-    runAiExplain(findings, context, sidebar);
-    vscode.window.setStatusBarMessage(`$(shield) PyGuard: ⚠️ ${findings.length} finding(s)`, 5000);
+    const scanned = _workspace ? shown.filter((f) => f.file_path === document.fileName) : shown;
+    runAiExplain(scanned, shown, context, sidebar);
+    vscode.window.setStatusBarMessage(`$(shield) PyGuard: ⚠️ ${findings.length} finding(s)${hiddenNote(hidden)}`, 5000);
   } else {
-    vscode.window.setStatusBarMessage("$(shield) PyGuard: ✅ Clean", 4000);
+    vscode.window.setStatusBarMessage(`$(shield) PyGuard: ✅ Clean${hiddenNote(hidden)}`, 4000);
   }
+}
+
+// ── Workspace scan ─────────────────────────────────────────────────────────────
+
+// Same extensions as core/language_parser.py: EXT_MAP.
+const WORKSPACE_INCLUDE = "**/*.{py,c,h,cpp,cc,cxx,hpp,hxx,cs,js,mjs,cjs,jsx,ts,tsx,mts,cts,java,php,phtml,go,rs}";
+const WORKSPACE_EXCLUDE = "**/{node_modules,venv,.venv,.git,dist}/**";
+
+let _workspaceRunning = false;
+
+async function scanWorkspace(context: vscode.ExtensionContext, sidebar: PyGuardSidebarProvider) {
+  if (_workspaceRunning) {
+    vscode.window.showInformationMessage("PyGuard: a workspace scan is already running.");
+    return;
+  }
+  _workspaceRunning = true;
+  try {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "PyGuard: Scanning workspace", cancellable: true },
+      (progress, token) => scanWorkspaceFiles(progress, token, context, sidebar)
+    );
+  } finally {
+    _workspaceRunning = false;
+  }
+}
+
+async function scanWorkspaceFiles(
+  progress: vscode.Progress<{ message?: string; increment?: number }>,
+  token: vscode.CancellationToken,
+  context: vscode.ExtensionContext,
+  sidebar: PyGuardSidebarProvider
+) {
+  const files = await vscode.workspace.findFiles(WORKSPACE_INCLUDE, WORKSPACE_EXCLUDE, undefined, token);
+  if (files.length === 0) {
+    if (!token.isCancellationRequested) vscode.window.showInformationMessage("PyGuard: no supported files in this workspace.");
+    return;
+  }
+
+  // shortcut: polls for the running single-file scan, bounded by BRIDGE_TIMEOUT_MS; a promise queue would replace _busying
+  while (_busying) {
+    if (token.isCancellationRequested) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  _busying = true;  // saves made meanwhile wait in _queued
+  sidebar.setStatus("scanning");
+  cancelAi();
+
+  const results = new Map<string, Finding[]>();
+  const failures: string[] = [];
+  let scanned = 0;
+  let hidden = 0;
+
+  for (const uri of files) {
+    if (token.isCancellationRequested) break;
+    const name = vscode.workspace.asRelativePath(uri);
+    progress.report({ message: `${scanned + 1}/${files.length} ${name}`, increment: 100 / files.length });
+    try {
+      const source = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
+      const scanRoot = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+      const findings = await new Promise<Finding[]>((resolve, reject) => {
+        requestScan(source, uri.fsPath, "", context, (error, found, hiddenHere) => {
+          hidden += hiddenHere;
+          if (error) reject(new Error(error));
+          else resolve(found);
+        }, scanRoot);
+      });
+      publishDiagnostics(uri, source, findings);
+      results.set(uri.fsPath, findings);  // also when empty: a cancelled scan merges it over an older entry
+    } catch (e) {
+      failures.push(`${name}: ${e instanceof Error ? e.message : e}`);
+    }
+    scanned++;
+  }
+
+  // Cancelling after the last file changes nothing: the scan is complete.
+  const cancelled = scanned < files.length;
+  if (!cancelled) _workspace = results;
+  else if (_workspace) results.forEach((found, file) => _workspace!.set(file, found));
+  _busying = false;
+  sidebar.updateFindings(withIds([...(_workspace ?? results).values()].flat()));
+
+  const total = [...results.values()].reduce((n, list) => n + list.length, 0);
+  const summary = `${total} finding(s) in ${scanned} of ${files.length} file(s)${hiddenNote(hidden)}`;
+  if (cancelled) {
+    const text = `Workspace scan cancelled: ${summary}${failures.length > 0 ? `, ${failures.length} failed` : ""}.`;
+    sidebar.setStatus("cancelled", text);
+    vscode.window.showInformationMessage(`PyGuard: ${text}`);
+  } else if (failures.length > 0) {
+    sidebar.setStatus("error", `PyGuard could not scan ${failures.length} file(s). First: ${failures[0]}`);
+    vscode.window.showErrorMessage(`PyGuard: ${summary}, ${failures.length} failed. First: ${failures[0]}`);
+  } else {
+    sidebar.setStatus("ready");
+    vscode.window.setStatusBarMessage(`$(shield) PyGuard: ${summary}`, 5000);
+  }
+  runQueued(context, sidebar);
+}
+
+// ── Code actions ───────────────────────────────────────────────────────────────
+
+const HASH_COMMENT_LANGUAGES = new Set([
+  "python", "shellscript", "ruby", "perl", "yaml", "toml", "dockerfile", "makefile", "properties",
+]);
+
+// Null when the language has no line comment core/analyzer.py would recognise.
+function commentPrefix(languageId: string): string | null {
+  if (HASH_COMMENT_LANGUAGES.has(languageId)) return "#";
+  return languageId in LANGUAGE_MAP ? "//" : null;
+}
+
+function suppressAction(document: vscode.TextDocument, diag: vscode.Diagnostic, rule: string, prefix: string) {
+  const action = new vscode.CodeAction(`PyGuard: suppress this rule on this line (${rule})`, vscode.CodeActionKind.QuickFix);
+  const line = diag.range.start.line;
+  const edit = new vscode.WorkspaceEdit();
+  // A second directive above would push the first one off the line it covers, so extend it.
+  const above = line > 0 ? document.lineAt(line - 1).text : "";
+  const existing = /pyguard:\s*disable-next-line\s+[\w-]+(?:\s*,\s*[\w-]+)*/i.exec(above);
+  if (existing) {
+    edit.insert(document.uri, new vscode.Position(line - 1, existing.index + existing[0].length), `, ${rule}`);
+  } else {
+    const text = document.lineAt(line).text;
+    const indent = text.slice(0, text.length - text.trimStart().length);
+    const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+    edit.insert(document.uri, new vscode.Position(line, 0), `${indent}${prefix} pyguard: disable-next-line ${rule}${eol}`);
+  }
+  action.edit = edit;
+  action.diagnostics = [diag];
+  return action;
+}
+
+// A single argument only: safe_load takes no Loader, and the nested-paren part keeps yaml.load(f.read()) in.
+const YAML_LOAD_RE = /\byaml\.load(?=\((?:[^(),]|\([^(),]*\))*\))/;
+const VERIFY_FALSE_RE = /,\s*verify\s*=\s*False\b|\bverify\s*=\s*False\s*,\s*|\bverify\s*=\s*False\b/;
+
+const QUICK_FIXES: Record<string, { title: string; pattern: RegExp; replacement: string } | undefined> = {
+  PYG003: { title: "PyGuard: use yaml.safe_load", pattern: YAML_LOAD_RE, replacement: "yaml.safe_load" },
+  PYG025: { title: "PyGuard: remove verify=False", pattern: VERIFY_FALSE_RE, replacement: "" },
+};
+
+function quickFix(document: vscode.TextDocument, diag: vscode.Diagnostic, rule: string) {
+  const fix = QUICK_FIXES[rule];
+  if (!fix) return null;
+  for (let l = diag.range.start.line; l <= diag.range.end.line; l++) {
+    const match = fix.pattern.exec(document.lineAt(l).text);
+    if (!match) continue;
+    const action = new vscode.CodeAction(fix.title, vscode.CodeActionKind.QuickFix);
+    action.edit = new vscode.WorkspaceEdit();
+    action.edit.replace(
+      document.uri,
+      new vscode.Range(l, match.index, l, match.index + match[0].length),
+      fix.replacement
+    );
+    action.diagnostics = [diag];
+    action.isPreferred = true;
+    return action;
+  }
+  return null;
+}
+
+function provideCodeActions(document: vscode.TextDocument, _range: vscode.Range, ctx: vscode.CodeActionContext) {
+  const prefix = commentPrefix(document.languageId);
+  const blocked = _noSuppress.get(document.uri.toString());
+  const actions: vscode.CodeAction[] = [];
+  const seen = new Set<string>();
+  for (const diag of ctx.diagnostics) {
+    const rule = String(diag.code);
+    const key = `${rule}:${diag.range.start.line}`;
+    if (diag.source !== "PyGuard" || rule === "PYGERR" || seen.has(key)) continue;  // PYGERR cannot be suppressed
+    seen.add(key);
+    const fix = quickFix(document, diag, rule);
+    if (fix) actions.push(fix);
+    if (prefix && !blocked?.has(key)) actions.push(suppressAction(document, diag, rule, prefix));
+  }
+  return actions;
 }
 
 // ── AI Integration ────────────────────────────────────────────────────────────
 
-// Above the HTTP timeout in ai/ollama_client.py, or a slow local model gets killed mid-answer.
+// Above the HTTP timeouts in ai/ollama_client.py and ai/openrouter_client.py, or a slow local model gets killed mid-answer.
 const AI_KILL_MS = 130000;
 
 // The sidebar shows only the latest scan, so a newer scan makes any running AI job pointless.
 let _aiGeneration = 0;
 let _aiProc: cp.ChildProcess | null = null;
+
+let _aiErrorShown: string | null = null;
+
+// AI runs on every save, so a persistent failure is shown once.
+function reportAiError(message: string) {
+  console.error("[PyGuard] AI:", message);
+  if (message === _aiErrorShown) return;
+  _aiErrorShown = message;
+  vscode.window.showWarningMessage(`PyGuard AI: ${message}`);
+}
 
 function cancelAi() {
   _aiGeneration++;
@@ -285,6 +522,7 @@ function cancelAi() {
 
 function runAiExplain(
   findings: Finding[],
+  shown: Finding[],
   extensionContext: vscode.ExtensionContext,
   sidebar: PyGuardSidebarProvider
 ) {
@@ -299,26 +537,24 @@ function runAiExplain(
   const aiScript = path.join(extensionContext.extensionPath, "ai_on_save.py");
   try { require("fs").accessSync(aiScript); } catch { return; }
 
-  const provider = aiCfg.get<string>("aiProvider", "ollama");
+  const provider = currentProvider();
 
-  // Build env — resolve key first if using Gemini
+  // Defaults come from package.json; an emptied setting falls back to ai/client.py's.
   const env: Record<string, string> = { ...process.env } as any;
+  const setEnv = (name: string, value: string | undefined) => { if (value) env[name] = value; };
   env["PYGUARD_AI_PROVIDER"] = provider;
 
-  if (provider === "ollama") {
-    env.PYGUARD_OLLAMA_MODEL = aiCfg.get<string>("ollamaModel", "llama3.2") || "llama3.2";
-    env.PYGUARD_OLLAMA_URL = aiCfg.get<string>("ollamaUrl", "http://localhost:11434") || "http://localhost:11434";
-    // Spawn immediately for Ollama
-    spawnAiProcess();
+  const cloud = CLOUD_PROVIDERS[provider];
+  if (cloud) {
+    setEnv(cloud.modelEnv, aiCfg.get<string>(cloud.modelSetting));
+    Promise.resolve(extensionContext.secrets.get(cloud.secret))
+      .then((key) => setEnv(cloud.keyEnv, key), () => console.error("[PyGuard] could not read the API key"))
+      .then(spawnAiProcess);
   } else {
-    // Resolve key first, then spawn for Gemini
-    Promise.resolve(extensionContext.secrets.get("pyguard.geminiApiKey"))
-      .then((key) => {
-        if (key) env["GEMINI_API_KEY"] = key;
-        env.GEMINI_MODEL = aiCfg.get<string>("geminiModel", "models/gemini-2.5-flash-lite") || "models/gemini-2.5-flash-lite";
-        spawnAiProcess();
-      })
-      .catch(() => { env.GEMINI_MODEL = "models/gemini-2.5-flash-lite"; spawnAiProcess(); });
+    // An unknown provider also lands here: ai/client.py answers it with a clear error.
+    setEnv("PYGUARD_OLLAMA_MODEL", aiCfg.get<string>("ollamaModel"));
+    setEnv("PYGUARD_OLLAMA_URL", aiCfg.get<string>("ollamaUrl"));
+    spawnAiProcess();
   }
 
   function spawnAiProcess() {
@@ -332,7 +568,7 @@ function runAiExplain(
     const payload = JSON.stringify(explainable.map((f) => ({
       rule_id: f.rule_id, name: f.name, severity: f.severity,
       description: f.description, line: f.line, col: f.col, code: f.code,
-      cwe: f.cwe, file_path: f.file_path, language: f.language,
+      cwe: f.cwe, file_path: f.file_path, language: f.language, end_line: f.end_line,
     })));
 
     proc.on("error", (err) => console.error("[PyGuard] AI process error:", err));
@@ -352,17 +588,16 @@ function runAiExplain(
       _aiProc = null;
       try {
         const result = JSON.parse(stdout.trim());
-        if (result.error || !Array.isArray(result.findings)) return;
-        const aiMap = new Map<string, any>();
-        for (const e of result.findings) aiMap.set(`${e.rule_id}:${e.line}`, e);
-        const enriched = findings.map((f) => {
-          const ai = aiMap.get(`${f.rule_id}:${f.line}`);
-          if (ai) {
-            const parts = [ai.ai_risk, ai.ai_fix].filter(Boolean);
-            return { ...f, ai_explanation: parts.join("\n") };
-          }
-          return f;
+        if (result.error) { reportAiError(String(result.error)); return; }
+        // ai_on_save.py answers in request order, so a result pairs with explainable[i].
+        if (!Array.isArray(result.findings) || result.findings.length !== explainable.length) return;
+        _aiErrorShown = null;
+        const aiById = new Map<string | undefined, Finding["ai"]>();
+        explainable.forEach((f, i) => {
+          const { ai_risk, ai_fix } = result.findings[i];
+          if (ai_risk || ai_fix) aiById.set(f.id, { risk: ai_risk, fix: ai_fix, provider });
         });
+        const enriched = shown.map((f) => (aiById.has(f.id) ? { ...f, ai: aiById.get(f.id) } : f));
         sidebar.updateFindings(enriched);
         vscode.window.setStatusBarMessage(
           `$(shield) PyGuard: ${findings.length} + AI`, 5000
@@ -398,6 +633,18 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand("pyguard.selectProvider", async () => {
       await selectProvider(context);
+    })
+  );
+
+  // Workspace scan, from the command palette or the sidebar button
+  context.subscriptions.push(
+    vscode.commands.registerCommand("pyguard.scanWorkspace", () => scanWorkspace(context, sidebar))
+  );
+  sidebar.onScanWorkspace(() => { vscode.commands.executeCommand("pyguard.scanWorkspace"); });
+
+  context.subscriptions.push(
+    vscode.languages.registerCodeActionsProvider("*", { provideCodeActions }, {
+      providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
     })
   );
 

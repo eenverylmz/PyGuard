@@ -42,6 +42,7 @@ def check(node: ast.Call, ctx=None) -> list:
                 description="Redirect to user-controlled URL can enable phishing attacks. Validate redirect targets against an allowlist.",
                 line=getattr(node, "lineno", 1),
                 cwe="CWE 601",
+                confidence=0.5,
                 code="",
             ))
 
@@ -57,6 +58,7 @@ def check(node: ast.Call, ctx=None) -> list:
                         description="User-controlled header value detected. Validate to prevent HTTP response splitting.",
                         line=getattr(node, "lineno", 1),
                         cwe="CWE 113",
+                        confidence=0.5,
                         code="",
                     ))
 
@@ -71,6 +73,7 @@ def check(node: ast.Call, ctx=None) -> list:
                     description="User-controlled cookie value. Always sanitize and use HttpOnly/Secure flags.",
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 614",
+                    confidence=0.5,
                     code="",
                 ))
 

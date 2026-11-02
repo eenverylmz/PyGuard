@@ -64,7 +64,7 @@ def _iter_comments(source_code: str, lang: str, tree):
     elif tree is not None:
         from core.c_parser import walk_tree
         for node in walk_tree(tree.root_node):
-            if node.type == "comment":
+            if node.type.endswith("comment"):  # Java splits line_comment and block_comment
                 yield node.start_point[0] + 1, node.text.decode("utf8", errors="replace")
     else:
         # shortcut: a string containing "// pyguard:" still matches, fix needs a real lexer per language
@@ -80,6 +80,9 @@ def _parse_disabled_rules(source_code: str, language: str, tree=None) -> dict:
     Returns {line_number: set_of_ids} for suppressed rule IDs and CWE-n IDs.
     Special key '__all__' suppresses all rules.
     """
+    if not _DISABLE_RE.search(source_code):
+        return {}
+
     comments = {}
     for line, text in _iter_comments(source_code, language, tree):
         comments.setdefault(line, []).append(text)
@@ -175,7 +178,7 @@ def _not_analyzed(result, file_path: str, lang: str) -> Vulnerability:
 
 # ── Main analyzer ─────────────────────────────────────────────────────────────
 
-_PARSED_LANGUAGES = ("python", "c", "cpp", "csharp")
+_PARSED_LANGUAGES = ("python", "c", "cpp", "csharp", "javascript", "typescript", "java", "go")
 
 
 def analyze_source(source_code: str, file_path: str = "<memory>",
@@ -184,9 +187,10 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
     """
     Analyze source code with false positive reduction.
 
-    A file its parser rejects (or whose parser is missing) still gets the
-    text-based scans and always carries an unsuppressible PYGERR finding, so it
-    can never look clean.
+    A file its parser rejects (or whose parser or grammar is missing) still gets
+    the text-based scans and always carries an unsuppressible PYGERR finding, so it
+    can never look clean. The regex scan for JS/TS, Java and Go is a thin fallback,
+    not a replacement for their AST rules. A rule that crashes gets a PYGERR too.
 
     Args:
         source_code: Source code to analyze
@@ -212,8 +216,8 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
         )
         for v in findings:
             v.language = "python"
-    # ── C / C++ / C#: tree-sitter CST pipeline ─────────────────────────────────
-    elif lang in ("c", "cpp", "csharp") and not not_analyzed:
+    # ── tree-sitter CST pipeline; its rules replace the PYG950 regex overlap ──
+    elif result.tree is not None:
         findings = run_ts_rules(
             result.tree,
             source_code=result.source_code,
@@ -233,6 +237,10 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
         for v in findings:
             v.language = lang
 
+    # Crashed rules skip the steps below: two can share a line, and none may be silenced
+    rule_errors = [v for v in findings if v.rule_id == "PYGERR"]
+    findings = [v for v in findings if v.rule_id != "PYGERR"]
+
     # ── Post-processing: false positive reduction ─────────────────────────────
 
     # 1. Deduplicate first, so suppressing one rule cannot unmask its PYG900 twin
@@ -246,6 +254,7 @@ def analyze_source(source_code: str, file_path: str = "<memory>",
     # 3. Confidence threshold filtering
     findings = _filter_by_confidence(findings, min_confidence)
 
+    findings.extend(rule_errors)
     if not_analyzed:
         findings.append(_not_analyzed(result, file_path, lang))
 

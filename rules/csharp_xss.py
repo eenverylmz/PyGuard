@@ -90,7 +90,7 @@ def check(node, ctx=None) -> list:
                     code=snippet,
                     cwe=CWE,
                     language="csharp",
-                    confidence=0.8,
+                    confidence=0.6,
                     file_path="",
                 ))
             break

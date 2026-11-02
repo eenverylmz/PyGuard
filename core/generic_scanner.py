@@ -18,6 +18,7 @@ _PLACEHOLDERS = {
 _URL_RE = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
 _ENCODED_RE = re.compile(r"[A-Za-z0-9+/=_.\-]+")  # the alphabet of real tokens; rules out code and prose
 _URL_USERINFO_RE = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
+_LINE_END_RE = re.compile(r"\r\n?|\n")  # what rules count as lines; str.splitlines also breaks on \f
 
 TOKEN_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -82,6 +83,63 @@ INJECTION_PATTERNS = {
     for lang, pats in INJECTION_PATTERNS_RAW.items()
 }
 
+# Text that opens with a real statement, so "Select an option: " + x does not count.
+SQL_TEXT_RE = re.compile(
+    r"\W*(?:SELECT\b.{0,200}?\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b|DROP\s+TABLE\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# A literal ending in a colon right before the value is a message: "select a from b: %s".
+_MESSAGE_TEXT_RE = re.compile(r"""(["'`])[^"'`]*?:\s*(?:\1|%\w|\$\{)""")
+# A string assigned or appended to a name; the optional parts are TS and Go type annotations and Java builders.
+_SQL_VAR_RE = re.compile(
+    r"""\b(\w+)(?:\s*:?\s*string)?\s*(?::=|\+?=|\.append\(|\.WriteString\()\s*"""
+    r"""(?:new\s+String(?:Builder|Buffer)\(\s*)?(\"\"\"|["'`])"""
+)
+_EXTENDED_VAR_RE = re.compile(r"(\w+)\s*(?:\+|$)")
+_MESSAGE_CALLEE_RE = re.compile(
+    r"(?i)(?:^|\.)(?:console|log|logger|logging|slog|errors|system\.(?:out|err))\."
+    r"|(?:error|errorf|exception)$|(?:^|\.)(?:print\w*|panic\w*|fatal\w*)$"
+)
+# Receivers that make an ambiguous method name (query, execute, Exec) a database sink.
+DB_RECEIVER_RE = re.compile(
+    r"(?i)(?:db|database|datasource|conn|connection|pool|sql|mysql|postgres|knex|sequelize"
+    r"|stmt|statement|tx|trx|transaction|session|cursor|(?:db|sql|pg)client)$"
+    r"|(?:^|\.)(?:pg|st|cur|client)$"
+)
+
+
+def opens_sql(built: str) -> bool:
+    return SQL_TEXT_RE.match(built) is not None and _MESSAGE_TEXT_RE.match(built) is None
+
+
+def builds_sql(built: str, ctx: dict) -> bool:
+    """`built` opens a SQL statement, or extends a variable that holds one (q += x).
+
+    shortcut: variables are matched by name across the whole file, so scopes and reassignment
+    are ignored; move to per-function tracking if false positives show up.
+    """
+    if opens_sql(built):
+        return True
+    if "_sql_vars" not in ctx:
+        source = ctx.get("source_code", "")
+        ctx["_sql_vars"] = names = set()
+        for m in _SQL_VAR_RE.finditer(source):
+            end = source.find(m[2], m.end())
+            if end > 0 and opens_sql(source[m.start(2):end + len(m[2])]):
+                names.add(m[1])
+    extended = _EXTENDED_VAR_RE.match(built)
+    return extended is not None and extended[1] in ctx["_sql_vars"]
+
+
+def in_message_call(node) -> bool:
+    """True for a direct argument of a logger, print or error constructor."""
+    if node.parent.type not in ("arguments", "argument_list"):
+        return False
+    callee = node.parent.parent.text.split(b"(", 1)[0].decode("utf8", errors="replace")
+    return _MESSAGE_CALLEE_RE.search(callee) is not None
+
+
 def shannon_entropy(s: str) -> float:
     if not s:
         return 0.0
@@ -134,7 +192,7 @@ def scan_secrets(source_code: str, file_path: str = "<memory>", language: str = 
     findings = []
     seen = set()  # (line, start_col, end_col)
 
-    lines = source_code.splitlines()
+    lines = _LINE_END_RE.split(source_code)
 
     for i, line in enumerate(lines, start=1):
         raw = line.strip()
@@ -216,7 +274,7 @@ def scan_injection(source_code: str, file_path: str = "<memory>", language: str 
     if not patterns:
         return findings
 
-    lines = source_code.splitlines()
+    lines = _LINE_END_RE.split(source_code)
     for i, line in enumerate(lines, start=1):
         raw = line.rstrip("\n")
         for pat in patterns:

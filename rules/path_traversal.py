@@ -1,4 +1,5 @@
 import ast
+from core import taint
 from core.result import Vulnerability
 from core.AST_parser import resolve_call_name
 
@@ -58,7 +59,8 @@ def check(node, ctx=None):
         return findings
 
     first_arg = node.args[0]
-    if _arg_looks_like_user_input(first_arg):
+    confidence = max(taint.confidence(arg, node, ctx) for arg in node.args)
+    if confidence == taint.TAINTED or (confidence == taint.UNKNOWN and _arg_looks_like_user_input(first_arg)):
         findings.append(
             Vulnerability(
                 rule_id=RULE_ID,
@@ -71,6 +73,7 @@ def check(node, ctx=None):
                 ),
                 line=getattr(node, "lineno", 1),
                 cwe="CWE-22",
+                confidence=confidence,
                 code="",
             )
         )

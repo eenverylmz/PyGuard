@@ -49,6 +49,7 @@ def check(node, ctx=None):
                 ),
                 line=getattr(node, "lineno", 1),
                 cwe="CWE-611",
+                confidence=0.6,
                 code="",
             )
         )

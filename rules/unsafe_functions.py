@@ -23,6 +23,7 @@ def check(node, ctx=None):
                     description=description,
                     line=getattr(node, "lineno", 1),
                     cwe="CWE 94",
+                    confidence=0.3,
                     code=""
                 )
             )
