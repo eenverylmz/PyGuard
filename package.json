@@ -2,7 +2,7 @@
   "name": "pyguard",
   "displayName": "PyGuard",
   "description": "AST-based security vulnerability scanner for Python and other languages",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "repository": {
     "type": "git",
     "url": "https://github.com/eenverylmz/PyGuard.git"
