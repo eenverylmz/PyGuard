@@ -53,8 +53,9 @@ def frame(shot: Image.Image, title: str = "") -> Image.Image:
     box_w, box_h = SIZE - 2 * MARGIN, SIZE - 2 * MARGIN - title_h
     scale = min(box_w / shot.width, box_h / shot.height, 2.0)
     shot = shot.convert("RGBA").resize((round(shot.width * scale), round(shot.height * scale)), Image.LANCZOS)
-    # Title and screenshot are centred as one block, so a wide shot does not leave a gap under the title
-    top = (SIZE - title_h - shot.height) // 2
+    # With a title, title and shot sit at a fixed top so every card in a series lines up;
+    # without one the shot is centred
+    top = MARGIN if title else (SIZE - shot.height) // 2
     if title:
         draw.text(((SIZE - (x1 - x0)) / 2 - x0, top - y0), title, font=f, fill=TITLE_COLOR)
     x = (SIZE - shot.width) // 2

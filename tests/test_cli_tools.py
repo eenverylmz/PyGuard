@@ -362,3 +362,9 @@ def test_redact_findings_without_literal_masking():
     v = Vulnerability("PYG020", "n", "high", "d", 1, 'eval("harmless_word")', file_path="a.py")
     assert redact_findings([v], mask_literals=False)[0].code == 'eval("harmless_word")'
     assert "harmless_word" not in redact_findings([v])[0].code
+
+
+@pytest.mark.parametrize("raw,shown", [("CWE 89", "CWE-89"), ("CWE-79", "CWE-79"), ("22", "CWE-22"), (None, None), ("", "")])
+def test_cwe_has_one_form(raw, shown):
+    from core.result import Vulnerability
+    assert Vulnerability("R", "n", "high", "d", 1, "", cwe=raw).cwe == shown

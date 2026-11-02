@@ -440,6 +440,9 @@ PyGuard/
 - PYG204 (JS/TS): XSS in Express/Node responses: `res.send`/`write`/`end` with a string built from runtime data or a `req.*` field
 - PYG253 (Java): path traversal: `Paths.get`, `Path.of`, `new File` and file streams with a path built from runtime data; a method that checks `normalize()` + `startsWith()` is not reported
 
+**Changed:**
+- CWE IDs are always written as `CWE-89` (some rules used to report `CWE 89`)
+
 ### v1.3.0 — 2026-11-02
 
 **New languages:** JavaScript, TypeScript, Java and Go via tree-sitter (PYG200–203, PYG250–252, PYG300–301).
