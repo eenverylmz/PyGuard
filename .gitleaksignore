@@ -26,3 +26,5 @@ tests/test_regressions.py:generic-api-key:288
 # tests/test_ai_providers.py: fake AWS key test fixture for the redaction tests
 98eab9da5a49f74b13d8d93de3b3370e0ba912c8:tests/test_ai_providers.py:aws-access-token:390
 tests/test_ai_providers.py:aws-access-token:390
+# demo/config.py: made-up AWS key for the LinkedIn demo
+demo/config.py:aws-access-token:9

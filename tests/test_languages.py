@@ -17,6 +17,16 @@ def ids(source, path):
 
 
 VULNERABLE = [
+    # PYG204: Express response built from request data
+    ("a.js", "app.get('/', (req, res) => { res.send(`<h1>${req.query.q}</h1>`); });", "PYG204"),
+    ("a.js", "app.get('/', (req, res) => res.send('<p>Hi ' + name + '</p>'));", "PYG204"),
+    ("a.ts", "app.get('/', (req, res) => res.status(200).send(req.query.q));", "PYG204"),
+    ("a.js", "http.createServer((req, response) => response.end(`<b>${req.url}</b>`));", "PYG204"),
+    # PYG253: Java file path built from runtime data
+    ("A.java", "class A { String f(String n) throws Exception { return Files.readString(Paths.get(BASE + n)); } }", "PYG253"),
+    ("A.java", "class A { void f(String n) { new File(\"/srv/uploads\", n); } }", "PYG253"),
+    ("A.java", "class A { void f(String n) throws Exception { new FileInputStream(dir + \"/\" + n); } }", "PYG253"),
+    ("A.java", "class A { void f(String n) { Path.of(\"/data\", n); } }", "PYG253"),
     ("a.js", "eval(x);", "PYG200"),
     ("a.js", "eval('1+' + x);", "PYG200"),
     ("a.js", "new Function('a', x);", "PYG200"),
@@ -115,6 +125,16 @@ VULNERABLE = [
 ]
 
 SAFE = [
+    # PYG204
+    ("a.js", "app.get('/', (req, res) => res.send('<h1>Hello</h1>'));"),
+    ("a.js", "app.get('/', (req, res) => res.send(user));"),
+    ("a.js", "app.get('/', (req, res) => res.json({ q: req.query.q }));"),
+    ("a.js", "socket.send('id=' + id);"),
+    # PYG253
+    ("A.java", "class A { void f() { new File(CONFIG_DIR + \"/app.conf\"); } }"),
+    ("A.java", "class A { void f(String p) { new File(p); } }"),
+    ("A.java", "class A { void f() { Paths.get(\"/etc\", \"hosts\"); } }"),
+    ("A.java", "class A { String f(String n) throws Exception { Path p = Paths.get(BASE, n).normalize(); if (!p.startsWith(BASE)) throw new SecurityException(); return Files.readString(p); } }"),
     ("a.js", "eval('1+1');"),
     ("a.js", "eval(`1+1`);"),
     ("a.js", "eval('1' + '+1');"),

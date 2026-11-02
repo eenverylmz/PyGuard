@@ -2,7 +2,7 @@
   "name": "pyguard",
   "displayName": "PyGuard",
   "description": "AST-based security vulnerability scanner for Python and other languages",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/eenverylmz/PyGuard.git"
@@ -106,7 +106,13 @@
           "type": "string",
           "scope": "machine",
           "default": "ollama",
-          "enum": ["ollama", "gemini", "openrouter", "openai", "anthropic"],
+          "enum": [
+            "ollama",
+            "gemini",
+            "openrouter",
+            "openai",
+            "anthropic"
+          ],
           "enumDescriptions": [
             "Local LLM via Ollama (no API key needed)",
             "Google Gemini cloud API (requires API key)",

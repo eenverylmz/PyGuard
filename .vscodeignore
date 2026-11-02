@@ -34,3 +34,5 @@ html/**
 pyproject.toml
 requirements-dev.txt
 .gitleaksignore
+demo/**
+tools/**

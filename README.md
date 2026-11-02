@@ -220,11 +220,13 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 | 42 | PYG201 | JS/TS | DOM XSS | High | CWE-79 |
 | 43 | PYG202 | JS/TS | Command injection (`child_process`) | Critical | CWE-78 |
 | 44 | PYG203 | JS/TS | SQL injection | Critical | CWE-89 |
-| 45 | PYG250 | Java | Command injection | Critical | CWE-78 |
-| 46 | PYG251 | Java | SQL injection | Critical | CWE-89 |
-| 47 | PYG252 | Java | Insecure deserialization | High | CWE-502 |
-| 48 | PYG300 | Go | Command injection | Critical/High | CWE-78 |
-| 49 | PYG301 | Go | SQL injection | Critical | CWE-89 |
+| 45 | PYG204 | JS/TS | XSS in Express/Node responses (`res.send`/`write`/`end`) | High | CWE-79 |
+| 46 | PYG250 | Java | Command injection | Critical | CWE-78 |
+| 47 | PYG251 | Java | SQL injection | Critical | CWE-89 |
+| 48 | PYG252 | Java | Insecure deserialization | High | CWE-502 |
+| 49 | PYG253 | Java | Path traversal (`Paths.get`, `Path.of`, `new File`, file streams) | High | CWE-22 |
+| 50 | PYG300 | Go | Command injection | Critical/High | CWE-78 |
+| 51 | PYG301 | Go | SQL injection | Critical | CWE-89 |
 
 ### Pattern-based and dependency checks
 
@@ -431,6 +433,12 @@ PyGuard/
 ---
 
 ## Changelog
+
+### v1.4.0 — 2026-11-02
+
+**New rules:**
+- PYG204 (JS/TS): XSS in Express/Node responses: `res.send`/`write`/`end` with a string built from runtime data or a `req.*` field
+- PYG253 (Java): path traversal: `Paths.get`, `Path.of`, `new File` and file streams with a path built from runtime data; a method that checks `normalize()` + `startsWith()` is not reported
 
 ### v1.3.0 — 2026-11-02
 
