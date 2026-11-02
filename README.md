@@ -52,6 +52,8 @@ python cli.py path/to/project/
 python cli.py path/to/your_file.py --json
 
 # HTML report (written to html/pyguard_report.html)
+# Terminal, --json and --html output mask secrets: hardcoded-secret lines become
+# <redacted secret>, token formats, URL credentials and named assignments are masked
 python cli.py path/to/your_file.py --html
 
 # With AI explanations (uses provider from PYGUARD_AI_PROVIDER env var, default ollama)
@@ -99,7 +101,7 @@ An unknown key or invalid value is a tool error. Command-line `--severity` and `
 
 ## AI Backend
 
-PyGuard supports three AI backends for vulnerability explanations. Before any prompt, every code snippet is masked (known token formats, URL credentials, quoted values), and findings on a hardcoded-secret line are fully redacted. AI report files get the same text. HTML, JSON and sidebar output are local and show the original code.
+PyGuard supports three AI backends for vulnerability explanations. Before any prompt, every code snippet is masked (known token formats, URL credentials, quoted values), and findings on a hardcoded-secret line are fully redacted. AI report files get the same text. Terminal, JSON and HTML output mask secrets the same way but keep unnamed literals such as `open("config.txt")`. The sidebar is local and shows the original code. SARIF has no code snippets.
 
 ### Ollama (Local — Default)
 
@@ -234,7 +236,7 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 - Manual scan via `Ctrl+Shift+P` → `PyGuard: Analyze Current File`
 - Workspace scan via `PyGuard: Scan Workspace` or the sidebar button; it can be cancelled
 - Findings in the **Problems** pane with inline highlights
-- **Sidebar panel** with severity badges, CWE references, code snippets
+- **Sidebar panel** with severity badges, CWE references, code snippets, and a count of findings hidden by `.pyguard.toml`
 - Click any finding to jump to the exact line
 - Quick Fix: suppress a rule on a line, `yaml.load` → `yaml.safe_load`, remove `verify=False`
 - AI provider selection via `Ctrl+Shift+P` → `PyGuard: Select AI Provider`
@@ -281,7 +283,8 @@ Python Engine
   engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
   rules/                  → 49 security rule modules (PYG001–PYG301)
   rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
-  ai/client.py           → AI provider router, Gemini, redaction
+  core/redact.py         → secret redaction for AI prompts and reports
+  ai/client.py           → AI provider router, Gemini
   ai/ollama_client.py    → local LLM inference via Ollama
   ai/openrouter_client.py → OpenRouter chat API
 ```
@@ -374,7 +377,7 @@ PyGuard/
 │   ├── SidebarProvider.ts  # WebView panel via postMessage
 │   └── aiKey.ts            # AI provider selection, cloud API key management
 ├── ai/                     # AI backends
-│   ├── client.py           # Provider router, Gemini, redaction
+│   ├── client.py           # Provider router, Gemini
 │   ├── background_ai.py    # AI report files for the CLI
 │   ├── ollama_client.py    # Local LLM via Ollama
 │   └── openrouter_client.py # OpenRouter chat API
@@ -388,6 +391,7 @@ PyGuard/
 │   ├── sarif.py            # SARIF report
 │   ├── deps.py             # OSV dependency check
 │   ├── generic_scanner.py  # Multi-language secret/injection scanning
+│   ├── redact.py           # Secret redaction for AI prompts and reports
 │   └── result.py           # Vulnerability dataclass
 ├── engine/                 # Rule engine
 │   └── rule_engine.py      # Node-type dispatch, ctx injection
@@ -414,6 +418,30 @@ PyGuard/
 ---
 
 ## Changelog
+
+### v1.3.0 — 2026-11-02
+
+**New languages:** JavaScript, TypeScript, Java and Go via tree-sitter (PYG200–203, PYG250–252, PYG300–301).
+
+**New rules:** Django/Flask checks (PYG040–043: `DEBUG`, CSRF, `mark_safe`/`Markup`, `ALLOWED_HOSTS`); OSV dependency check for pinned `requirements.txt` versions (PYG400, `--deps`).
+
+**New sinks:**
+- PYG202: `spawn`/`spawnSync` from `child_process` when the options object sets a truthy `shell` (including a shell path) and the command or any of its arguments is not constant
+- PYG203: `.raw(...)` (knex) alongside `.query(...)`
+- PYG201: `insertAdjacentHTML(position, html)` with non-constant HTML; `*.sanitize()` output is exempt
+- PYG251: JPA `createQuery` / `createNativeQuery`
+
+**New features:**
+- Intra-function taint tracking for Python: a finding's confidence says whether the value is user input, unknown or constant
+- SARIF 2.1.0 output (`--sarif PATH`)
+- `.pyguard.toml` project config (`disable`, `exclude`, `min_confidence`, `severity`), `--no-config`
+- OpenRouter AI provider
+- VS Code: workspace scan (cancellable), Quick Fix to suppress a rule on a line, sidebar shows how many findings `.pyguard.toml` hid
+- `pyproject.toml` packaging with a `pyguard` command; GitHub Actions CI
+
+**Changed:**
+- CLI exit codes: `0` clean, `1` findings, `2` tool error; a file or rule that could not run yields a `PYGERR` finding that cannot be suppressed
+- Terminal, `--json` and `--html` output now mask secrets (previously only AI prompts and AI report files did)
 
 ### v1.0.1 — 2026-06-01
 

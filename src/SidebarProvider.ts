@@ -24,6 +24,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
 
   private _view?: vscode.WebviewView;
   private _findings?: Finding[]; // undefined until the first scan reports
+  private _hidden = 0; // findings .pyguard.toml hid from _findings
   private _status?: { status: ScanStatus; message?: string };
   private _onScanWorkspace?: () => void;
 
@@ -77,13 +78,16 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  public updateFindings(findings: Finding[]) {
+  // The AI re-render omits hidden, so it keeps the scan's count.
+  public updateFindings(findings: Finding[], hidden = this._hidden) {
     this._findings = findings;
+    this._hidden = hidden;
     if (this._view) {
       // Incremental update via postMessage — no full HTML regeneration
       this._view.webview.postMessage({
         command: "updateFindings",
         findings,
+        hidden,
       });
     }
   }
@@ -141,7 +145,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   }
   .title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
   h1 { font-size: 13px; line-height: 16px; font-weight: 600; }
-  #meta { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #meta { margin-left: auto; max-width: 100%; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #hidden-note { display: block; text-align: right; overflow: hidden; text-overflow: ellipsis; } /* one line at most */
   #scan {
     flex: 1 0 100%; display: flex; align-items: center; justify-content: center; gap: 4px;
     min-height: 24px; padding: 0 8px; border-radius: 2px; white-space: nowrap;
@@ -264,7 +269,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     <div class="title">
       <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5.5 2v4c0 3.5-2.3 5.8-5.5 7-3.2-1.2-5.5-3.5-5.5-7v-4zM5.5 8l2 2 3-3.5"/></svg>
       <h1>PyGuard</h1>
-      <span id="meta" role="status"></span>
+      <span id="meta" role="status"><span id="meta-text"></span><span id="meta-sep" class="sr"></span><span id="hidden-note"></span></span>
       <button type="button" id="scan"></button>
     </div>
     <div id="controls" hidden>
@@ -300,7 +305,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
 
     const saved = vscode.getState() || {};
     const state = {
-      findings: null, status: null, message: '',
+      findings: null, hidden: 0, status: null, message: '',
       active: new Set(saved.active || []), query: saved.query || '', closed: new Set(saved.closed || []),
       hideLow: !!saved.hideLow, byId: new Map(), limits: new Map(),
     };
@@ -333,6 +338,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     }
     function aiText(f) { return aiFields(f, ['risk', 'fix']).join('\\n'); }
     function aiSource(f) { return aiFields(f, ['provider', 'model']).join(' \u00b7 '); }
+    // Rewriting the same text would still churn the live region.
+    function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
     function saveState() {
       vscode.setState({ active: [...state.active], query: state.query, closed: [...state.closed], hideLow: state.hideLow });
     }
@@ -445,13 +452,15 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       $('bar').classList.toggle('on', scanning);
 
       const shown = findings.filter((f) => matches(f, term));
-      $('meta').textContent = scanning ? 'Scanning...'
+      setText($('meta-text'), scanning ? 'Scanning...'
         : failed ? 'Scan failed'
         : cancelled ? 'Scan cancelled'
         : state.findings === null ? ''
         : !findings.length ? 'Clean'
         : shown.length === findings.length ? plural(findings.length)
-        : shown.length + ' of ' + findings.length;
+        : shown.length + ' of ' + findings.length);
+      setText($('meta-sep'), state.hidden > 0 ? ', ' : ''); // screen readers otherwise run the two together
+      setText($('hidden-note'), state.hidden > 0 ? state.hidden + ' hidden by .pyguard.toml' : '');
 
       // Keep keyboard position across the AI enrichment re-render.
       const focused = document.activeElement && document.activeElement.closest('.finding[data-id]');
@@ -540,6 +549,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       const msg = event.data;
       if (msg.command === 'updateFindings') {
         setFindings(Array.isArray(msg.findings) ? msg.findings : []);
+        state.hidden = Number(msg.hidden) || 0;
         render();
       } else if (msg.command === 'setStatus') {
         state.status = msg.status;

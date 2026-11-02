@@ -100,6 +100,18 @@ VULNERABLE = [
     ("a.java", JAVA.format('connection.prepareStatement(a + b);'), "PYG251"),
     ("a.go", GO.format('tx.Exec(a + b)'), "PYG301"),
     ("a.go", GO.format('cache.ExecContext(ctx, a + b)'), "PYG301"),
+    # spawn with a shell, knex.raw, insertAdjacentHTML, JPA queries
+    ("a.js", "const { spawn } = require('child_process');\nspawn(req.query.cmd, { shell: true });", "PYG202"),
+    ("a.js", CP + "child_process.spawnSync(cmd, ['-l'], { cwd, shell });", "PYG202"),
+    ("a.js", "knex.raw('select * from u where id = ' + id);", "PYG203"),
+    ("a.js", "el.insertAdjacentHTML('beforeend', userHtml);", "PYG201"),
+    ("a.java", JAVA.format('em.createQuery("from User where name = \'" + x + "\'");'), "PYG251"),
+    ("a.java", JAVA.format('em.createQuery(q + x);'), "PYG251"),
+    ("a.java", JAVA.format('entityManager.createNativeQuery(q + x);'), "PYG251"),
+    # a shell joins every argument, not just the command
+    ("a.js", "const { spawn } = require('child_process');\nspawn('git', ['log', x], { shell: true });", "PYG202"),
+    ("a.ts", "import { spawn } from 'child_process';\nspawn(cmd, { shell: true } as SpawnOptions);", "PYG202"),
+    ("a.ts", "import { spawn } from 'child_process';\nspawn(cmd, ({ shell: !0 }) satisfies SpawnOptions);", "PYG202"),
 ]
 
 SAFE = [
@@ -168,6 +180,18 @@ SAFE = [
     # shells without a command in a runtime value
     ("a.go", GO.format('exec.Command("sh", "-x", "run.sh", x)')),
     ("a.go", GO.format('exec.Command("ls", args...)')),
+    ("a.js", "const { spawn } = require('child_process');\nspawn('ls', [x]);"),
+    ("a.js", "const { spawn } = require('child_process');\nspawn(cmd, [x]);"),
+    ("a.js", "const { spawn } = require('child_process');\nspawn(cmd, { shell: false });"),
+    ("a.js", "spawn(cmd, { shell: true });"),
+    ("a.js", CP + "const re = /a/;\nre.exec(x);\nre.spawn(x, { shell: true });"),
+    ("a.js", "knex.raw('select 1');"),
+    ("a.js", "el.insertAdjacentHTML('beforeend', '<b>x</b>');"),
+    ("a.js", "el.insertAdjacentHTML('beforeend', DOMPurify.sanitize(x));"),
+    ("a.java", JAVA.format('em.createQuery("from User u where u.id = :id");')),
+    ("a.java", JAVA.format('analyzer.createQuery("title:" + x);')),
+    ("a.js", "const { spawn } = require('child_process');\nspawn('git', ['log', '-1'], { shell: true });"),
+    ("a.js", "const { spawn } = require('child_process');\nspawn(cmd, [x], { shell: !1 });"),
 ]
 
 

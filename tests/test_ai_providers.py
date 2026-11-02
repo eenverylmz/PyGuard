@@ -615,9 +615,23 @@ def harness_variant(tmp_path, cancel_after=None):
            " { get isCancellationRequested() { return (globalThis.reported || 0) >= (globalThis.limit ?? Infinity); } })")
     assert old in text
     text = text.replace(old, new)
+    old = "provider.updateFindings = (f) => { sidebarLog.findings = f; };"
+    assert old in text
+    text = text.replace(old, "provider.updateFindings = (f, h) => { sidebarLog.findings = f; sidebarLog.hidden = h; };")
     marker = '} else if (mode === "workspace") {'
     assert marker in text
     # Two scans: the first runs to the end, the second stops after one file.
+    # Workspace scan, then the first file gains a hidden finding and is saved on its own.
+    rescan = ('} else if (mode === "rescan") {\n'
+              '  const file = JSON.parse(arg)[0];\n'
+              '  commands["pyguard.scanWorkspace"]().then(() => {\n'
+              '    const workspace = sidebarLog.hidden;\n'
+              '    fs.writeFileSync(file, "eval(x)\\neval(y)\\n");\n'
+              '    vscode.window.activeTextEditor = { document: { getText: () => fs.readFileSync(file, "utf8"), fileName: file,\n'
+              '      languageId: "python", uri: { fsPath: file, toString: () => file } } };\n'
+              '    commands["pyguard.analyze"]();\n'
+              '    setTimeout(() => done({ workspace, ...sidebarLog }), Number(process.env.HARNESS_WAIT_MS || 2500));\n'
+              '  });\n')
     cancel = ('} else if (mode === "cancel") {\n'
               '  commands["pyguard.scanWorkspace"]().then(() => {\n'
               '    const full = sidebarLog.findings.length;\n'
@@ -639,7 +653,7 @@ def harness_variant(tmp_path, cancel_after=None):
               '    done({ log, actions: codeActions.provideCodeActions(document, null, { diagnostics }).map((a) => a.edit.edits[0].line) });\n'
               '  }, Number(process.env.HARNESS_WAIT_MS || 2500));\n')
     path = tmp_path / "variant_harness.js"
-    path.write_text(text.replace(marker, cancel + marker))
+    path.write_text(text.replace(marker, rescan + cancel + marker))
     return path
 
 
@@ -687,6 +701,21 @@ def test_status_bar_shows_the_hidden_count(dist, tmp_path):
     out = harness(dist, ROOT, "save", str(target), env={"HARNESS_SETTINGS": json.dumps({"pythonPath": sys.executable}),
                                                         "HARNESS_WAIT_MS": "2500"})
     assert any("Clean, 1 hidden by .pyguard.toml" in line for line in out["log"])
+
+
+@needs_node
+def test_sidebar_gets_the_hidden_count(dist, tmp_path):
+    (tmp_path / ".pyguard.toml").write_text('disable = ["PYG020"]\n')
+    target = tmp_path / "a.py"
+    target.write_text("eval(x)\n")
+    assert run_variant(dist, tmp_path, "save", str(target))["hidden"] == 1
+
+
+@needs_node
+def test_rescan_replaces_its_files_hidden_count(dist, tmp_path):
+    (tmp_path / ".pyguard.toml").write_text('disable = ["PYG020"]\n')
+    out = run_variant(dist, tmp_path, "rescan", four_files(tmp_path))
+    assert out["workspace"] == 4 and out["hidden"] == 5  # a.py went from 1 to 2; adding would give 6
 
 
 @needs_node

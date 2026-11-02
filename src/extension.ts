@@ -294,6 +294,8 @@ function withIds(findings: Finding[]): Finding[] {
 // The last workspace scan by file. A later single-file scan refreshes its entry, so the
 // sidebar keeps the whole list instead of collapsing to that one file.
 let _workspace: Map<string, Finding[]> | null = null;
+let _workspaceHidden = new Map<string, number>(); // per file, so a rescan replaces its count
+const sum = (counts: Map<string, number>) => [...counts.values()].reduce((a, b) => a + b, 0);
 
 function showFindings(
   document: vscode.TextDocument,
@@ -308,8 +310,9 @@ function showFindings(
 
   publishDiagnostics(document.uri, source, findings);
   _workspace?.set(document.fileName, findings);
+  if (_workspace) _workspaceHidden.set(document.fileName, hidden);
   const shown = withIds(_workspace ? [..._workspace.values()].flat() : findings);
-  sidebar.updateFindings(shown);
+  sidebar.updateFindings(shown, _workspace ? sum(_workspaceHidden) : hidden);
   sidebar.setStatus("ready");
 
   if (findings.length > 0) {
@@ -368,6 +371,7 @@ async function scanWorkspaceFiles(
   cancelAi();
 
   const results = new Map<string, Finding[]>();
+  const hiddenByFile = new Map<string, number>();
   const failures: string[] = [];
   let scanned = 0;
   let hidden = 0;
@@ -383,7 +387,7 @@ async function scanWorkspaceFiles(
         requestScan(source, uri.fsPath, "", context, (error, found, hiddenHere) => {
           hidden += hiddenHere;
           if (error) reject(new Error(error));
-          else resolve(found);
+          else { hiddenByFile.set(uri.fsPath, hiddenHere); resolve(found); }
         }, scanRoot);
       });
       publishDiagnostics(uri, source, findings);
@@ -396,10 +400,13 @@ async function scanWorkspaceFiles(
 
   // Cancelling after the last file changes nothing: the scan is complete.
   const cancelled = scanned < files.length;
-  if (!cancelled) _workspace = results;
-  else if (_workspace) results.forEach((found, file) => _workspace!.set(file, found));
+  if (!cancelled) { _workspace = results; _workspaceHidden = hiddenByFile; }
+  else if (_workspace) {
+    results.forEach((found, file) => _workspace!.set(file, found));
+    hiddenByFile.forEach((n, file) => _workspaceHidden.set(file, n));
+  }
   _busying = false;
-  sidebar.updateFindings(withIds([...(_workspace ?? results).values()].flat()));
+  sidebar.updateFindings(withIds([...(_workspace ?? results).values()].flat()), sum(_workspace ? _workspaceHidden : hiddenByFile));
 
   const total = [...results.values()].reduce((n, list) => n + list.length, 0);
   const summary = `${total} finding(s) in ${scanned} of ${files.length} file(s)${hiddenNote(hidden)}`;

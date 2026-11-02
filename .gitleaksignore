@@ -23,3 +23,6 @@ tests/__pycache__/test_regressions.cpython-314-pytest-9.2.0.pyc:generic-api-key:
 tests/test_c_cpp_rules.py:stripe-access-token:438
 tests/test_regressions.py:generic-api-key:290
 tests/test_regressions.py:generic-api-key:288
+# tests/test_ai_providers.py: fake AWS key test fixture for the redaction tests
+98eab9da5a49f74b13d8d93de3b3370e0ba912c8:tests/test_ai_providers.py:aws-access-token:390
+tests/test_ai_providers.py:aws-access-token:390

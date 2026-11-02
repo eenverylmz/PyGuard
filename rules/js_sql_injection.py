@@ -13,7 +13,7 @@ def _in_query_call(node) -> bool:
     callee = node.parent.parent.child_by_field_name("function")
     # `new X(...)` has arguments but no function field
     return (callee is not None and callee.type == "member_expression"
-            and text(callee.child_by_field_name("property")) == "query"
+            and text(callee.child_by_field_name("property")) in ("query", "raw")
             and DB_RECEIVER_RE.search(text(callee.child_by_field_name("object"))) is not None)
 
 

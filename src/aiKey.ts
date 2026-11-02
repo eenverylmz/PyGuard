@@ -88,7 +88,54 @@ export async function clearApiKey(context: vscode.ExtensionContext): Promise<voi
   vscode.window.showInformationMessage(`PyGuard: ${cloud.label} API key cleared.`);
 }
 
-export async function selectProvider(context: vscode.ExtensionContext): Promise<void> {
+// Sidebar label for the current choice, e.g. "Ollama · llama3.2", or "AI off".
+export function aiLabel(): string {
+  const cfg = vscode.workspace.getConfiguration("pyguard");
+  if (!cfg.get<boolean>("aiEnabled", false)) return "AI off";
+  const provider = currentProvider();
+  const cloud = CLOUD_PROVIDERS[provider];
+  return `${cloud ? cloud.label : "Ollama"} · ${cfg.get<string>(cloud ? cloud.modelSetting : "ollamaModel") || "default"}`;
+}
+
+async function ollamaModels(): Promise<string[]> {
+  const url = vscode.workspace.getConfiguration("pyguard").get<string>("ollamaUrl") || "http://localhost:11434";
+  try {
+    const res = await fetch(new URL("/api/tags", url), { signal: AbortSignal.timeout(3000) });
+    const body = (await res.json()) as { models?: { name?: string }[] };
+    return (body.models || []).map((m) => m.name || "").filter(Boolean);
+  } catch {
+    return [];  // server down: the user types the name instead
+  }
+}
+
+// Provider, then model; turns AI on, since picking a model means the user wants it.
+export async function selectAiModel(context: vscode.ExtensionContext): Promise<void> {
+  const provider = await selectProvider(context);
+  if (!provider) return;
+  const cfg = vscode.workspace.getConfiguration("pyguard");
+  const cloud = CLOUD_PROVIDERS[provider];
+  const setting = cloud ? cloud.modelSetting : "ollamaModel";
+  const current = cfg.get<string>(setting) || "";
+
+  let model: string | undefined;
+  const local = cloud ? [] : await ollamaModels();
+  if (local.length) {
+    model = await vscode.window.showQuickPick(local, { title: "PyGuard: Select Ollama Model", placeHolder: "Current: " + current });
+  } else {
+    model = await vscode.window.showInputBox({
+      title: `PyGuard: ${cloud ? cloud.label : "Ollama"} Model`,
+      prompt: cloud ? "Model name" : "Ollama is not reachable or has no models; type a name ('ollama pull <model>' first)",
+      value: current,
+      ignoreFocusOut: true,
+    });
+  }
+  if (!model?.trim()) return;
+  await cfg.update(setting, model.trim(), vscode.ConfigurationTarget.Global);
+  await cfg.update("aiEnabled", true, vscode.ConfigurationTarget.Global);
+  if (cloud && !await context.secrets.get(cloud.secret)) await setApiKey(context);
+}
+
+export async function selectProvider(context: vscode.ExtensionContext): Promise<string | undefined> {
   const cfg = vscode.workspace.getConfiguration("pyguard");
   const pick = await vscode.window.showQuickPick(
     [
@@ -98,7 +145,7 @@ export async function selectProvider(context: vscode.ExtensionContext): Promise<
     ],
     { title: "PyGuard: Select AI Provider", placeHolder: "Current: " + currentProvider() },
   );
-  if (!pick) return;
+  if (!pick) return undefined;
   await cfg.update("aiProvider", pick.value, vscode.ConfigurationTarget.Global);
   const cloud = CLOUD_PROVIDERS[pick.value];
   if (!cloud) {
@@ -106,4 +153,5 @@ export async function selectProvider(context: vscode.ExtensionContext): Promise<
   } else if (!await context.secrets.get(cloud.secret)) {
     vscode.window.showInformationMessage(`PyGuard: ${cloud.label} selected. Set your API key to use AI.`);
   }
+  return pick.value;
 }

@@ -6,6 +6,7 @@ import os
 from core.analyzer import analyze_code
 from core.config import apply_config, find_config, load_config, validate_config
 from core.language_parser import EXT_MAP
+from core.redact import redact_findings
 
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__"}
 
@@ -136,11 +137,12 @@ def run():
     # PYGERR entries go last: AI results are matched to findings by position
     all_findings.sort(key=lambda v: v.rule_id == "PYGERR")
     tool_error = tool_error or any(v.rule_id == "PYGERR" for v in all_findings)
+    report = redact_findings(all_findings, mask_literals=False)  # 1:1, so the PYGERR order holds
 
     if args.json:
-        print_json(all_findings)
+        print_json(report)
     else:
-        print_findings(all_findings, complete=not tool_error)
+        print_findings(report, complete=not tool_error)
 
     if args.sarif:
         from core.sarif import write_sarif
@@ -166,7 +168,7 @@ def run():
             warn("[HTML] Scan failed, no report written.")  # "0 findings" would read as clean
         else:
             from output.html_reporter import generate_html_report
-            path = generate_html_report(all_findings, ai_results=ai_results)
+            path = generate_html_report(report, ai_results=ai_results)
             warn(f"✅ HTML report saved to {path}")
 
     if tool_error:

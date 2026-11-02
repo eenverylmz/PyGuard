@@ -1,4 +1,4 @@
-"""JS/TS: innerHTML/outerHTML assignment and document.write with non-constant content (CWE-79)."""
+"""JS/TS: innerHTML/outerHTML assignment, insertAdjacentHTML and document.write with non-constant content (CWE-79)."""
 
 import re
 
@@ -15,7 +15,12 @@ def _sink_value(node):
     if node.type == "call_expression":
         name = text(node.child_by_field_name("function"))
         args = argument_values(node)
-        return (name, args[0]) if name in _WRITES and args else None
+        if name in _WRITES and args:
+            return name, args[0]
+        callee = node.child_by_field_name("function")
+        if callee.type == "member_expression" and text(callee.child_by_field_name("property")) == "insertAdjacentHTML" and len(args) > 1:
+            return "insertAdjacentHTML", args[1]
+        return None
 
     left = node.child_by_field_name("left")
     if left.type != "member_expression":

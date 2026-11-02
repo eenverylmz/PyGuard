@@ -1,11 +1,17 @@
 """Java: SQL built by concatenation, +=, String helpers or a StringBuilder (CWE-89)."""
 
+import re
+
 from core.generic_scanner import DB_RECEIVER_RE, builds_sql, in_message_call
 from core.java_parser import argument_values, is_constant, text
 from core.result import Vulnerability
 
 RULE_ID = "PYG251"
-_SINKS = {"execute", "executeQuery", "executeUpdate", "executeLargeUpdate", "addBatch", "prepareStatement", "prepareCall"}
+_SINKS = {"execute", "executeQuery", "executeUpdate", "executeLargeUpdate", "addBatch", "prepareStatement", "prepareCall",
+          "createQuery", "createNativeQuery"}
+# Names shared with non-SQL APIs (Executor.execute, Lucene/Criteria createQuery) need a DB-looking receiver
+_RECEIVER_SINKS = {"execute", "createQuery", "createNativeQuery"}
+_JPA_RECEIVER_RE = re.compile(r"(?i)(?:^|\.)em$|entitymanager$")
 
 
 def _in_sql_call(node) -> bool:
@@ -13,9 +19,9 @@ def _in_sql_call(node) -> bool:
     if args.type != "argument_list" or args.parent.type != "method_invocation":
         return False
     name = text(args.parent.child_by_field_name("name"))
-    if name == "execute":  # also Executor.execute, unlike the JDBC-only names
+    if name in _RECEIVER_SINKS:
         receiver = args.parent.child_by_field_name("object")
-        return receiver is not None and DB_RECEIVER_RE.search(text(receiver)) is not None
+        return receiver is not None and any(r.search(text(receiver)) for r in (DB_RECEIVER_RE, _JPA_RECEIVER_RE))
     return name in _SINKS
 
 

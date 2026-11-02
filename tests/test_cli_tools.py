@@ -336,3 +336,29 @@ def test_html_skipped_when_scan_failed_with_nothing(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     assert run(monkeypatch, capsys, ".", "--html")[0] == 2
     assert not (tmp_path / "html").exists()
+
+
+# Secret redaction in local output
+SECRET = "sk_live_" + "abcdef1234567890XYZ"  # split so secret scanners skip this file
+
+
+def test_output_redacts_secrets_keeps_other_literals(tmp_path, monkeypatch, capsys):
+    (tmp_path / "s.py").write_text(f'API_KEY = "{SECRET}"\neval("harmless_word")\n')
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = run(monkeypatch, capsys, "s.py", "--json", "--html")
+    assert code == 1
+    html = (tmp_path / "html/pyguard_report.html").read_text(encoding="utf-8")
+    for text in (out, html):
+        assert SECRET not in text
+        assert "harmless_word" in text
+    assert "<redacted secret>" in out
+    assert "&lt;redacted secret&gt;" in html or "<redacted secret>" in html
+    _, out, _ = run(monkeypatch, capsys, "s.py")
+    assert SECRET not in out and "<redacted secret>" in out
+
+
+def test_redact_findings_without_literal_masking():
+    from core.redact import redact_findings
+    v = Vulnerability("PYG020", "n", "high", "d", 1, 'eval("harmless_word")', file_path="a.py")
+    assert redact_findings([v], mask_literals=False)[0].code == 'eval("harmless_word")'
+    assert "harmless_word" not in redact_findings([v])[0].code
