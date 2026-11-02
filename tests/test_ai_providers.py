@@ -875,3 +875,40 @@ def test_anthropic_other_models_skip_fallbacks(claude, monkeypatch):
 def test_anthropic_refusal_is_reported(claude):
     claude.reply = MagicMock(stop_reason="refusal", content=[])
     assert "declined" in ai.client.explain_batch([finding()])[0]["notes"]
+
+
+@needs_node
+def test_fix_range_is_the_smallest_enclosing_function(dist):
+    script = """
+const Module = require("module"); const load = Module._load;
+class Range {
+  constructor(a, b) { this.start = { line: a }; this.end = { line: b }; }
+  contains(o) { return this.start.line <= o.start.line && o.end.line <= this.end.line; }
+}
+// extension.js creates its diagnostic collection on load
+const vscode = { SymbolKind: { Class: 4, Method: 5, Constructor: 8, Function: 11 }, Range, languages: { createDiagnosticCollection: () => ({}) } };
+Module._load = (r, ...a) => (r === "vscode" ? vscode : load(r, ...a));
+const { enclosingFunction } = require(process.argv[1] + "/extension.js");
+const at = new Range(13, 13);
+const span = (r) => (r ? [r.start.line, r.end.line] : null);
+console.log(JSON.stringify([
+  span(enclosingFunction([{ kind: 4, range: new Range(0, 40), children: [{ kind: 5, range: new Range(9, 14), children: [] }] }], at)),
+  span(enclosingFunction([{ kind: 11, location: { range: new Range(9, 14) } }], at)),
+  span(enclosingFunction([{ kind: 11, range: new Range(0, 200) }], at)),
+  span(enclosingFunction([{ kind: 4, range: new Range(0, 40) }], at)),
+  span(enclosingFunction([], at)),
+]));
+"""
+    out = subprocess.run(["node", "-e", script, str(dist)], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [[9, 14], [9, 14], None, None, None]
+
+
+def test_fix_prompt_names_the_reported_line(monkeypatch):
+    import ai.openrouter_client
+    from core.result import Vulnerability
+    prompts = []
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "openrouter")
+    monkeypatch.setattr(ai.openrouter_client, "generate", lambda p: prompts.append(p) or "```\nx\n```")
+    vuln = Vulnerability(rule_id="PYG021", name="SQL", severity="critical", description="d", line=10, end_line=14, code="")
+    ai.client.suggest_fix(vuln, "def f():\n    pass", issue_line=14)
+    assert "reported on line 14" in prompts[0] and "lines 10-14" in prompts[0]

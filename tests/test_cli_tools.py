@@ -368,3 +368,15 @@ def test_redact_findings_without_literal_masking():
 def test_cwe_has_one_form(raw, shown):
     from core.result import Vulnerability
     assert Vulnerability("R", "n", "high", "d", 1, "", cwe=raw).cwe == shown
+
+
+@pytest.mark.parametrize("code,masked", [
+    ('query = "SELECT name FROM users WHERE id = " + uid', False),  # a fix needs the query text
+    ('path = "config.txt"', False),
+    ('password = "hunter22"', True),
+    ('API_KEY = "sk_live_' + 'abcdef1234567890XYZ"', True),
+])
+def test_report_and_fix_masking_keeps_non_secret_assignments(code, masked):
+    from core.redact import REDACTED, _mask_secrets
+    assert (REDACTED in _mask_secrets(code, mask_literals=False)) is masked
+    assert REDACTED in _mask_secrets(code)  # AI explanations still mask every assigned value

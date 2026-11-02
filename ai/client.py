@@ -236,11 +236,12 @@ def _explain_batch(generate, findings: list) -> list[dict]:
 _FENCE_RE = re.compile(r"```[\w+-]*\n([\s\S]*?)```")
 
 
-def _fix_prompt(vuln, snippet: str) -> str:
+def _fix_prompt(vuln, snippet: str, issue_line=None) -> str:
     end = getattr(vuln, "end_line", None) or vuln.line
+    where = f" (reported on line {issue_line})" if issue_line else ""
     return f"""You are a security engineer. Fix this {getattr(vuln, "language", None) or ""} code.
 
-Issue: {vuln.name} ({getattr(vuln, "cwe", None) or vuln.rule_id}): {vuln.description}
+Issue{where}: {vuln.name} ({getattr(vuln, "cwe", None) or vuln.rule_id}): {vuln.description}
 
 Code, lines {vuln.line}-{end} of the file:
 ```
@@ -248,14 +249,17 @@ Code, lines {vuln.line}-{end} of the file:
 ```
 
 Reply with ONLY the corrected replacement for exactly these lines, in one code block.
-Keep the indentation and everything unrelated to the issue unchanged.
+The replacement starts with line {vuln.line} and ends with line {end}: keep the first line (for example a
+function signature) even when it does not change. Keep the indentation and everything unrelated to the
+issue exactly as it is; remove lines the fix makes unused. Use the language's safe API (for SQL: placeholders
+with the values passed separately), never string formatting.
 If a value appears as {REDACTED}, read it from an environment variable instead of writing a literal."""
 
 
-def suggest_fix(vuln, snippet: str) -> str:
+def suggest_fix(vuln, snippet: str, issue_line=None) -> str:
     """Replacement for snippet (the finding's lines). Raises RuntimeError with a user-facing message."""
     # Secrets are masked; other literals stay, or the replacement would come back masked
-    prompt = _fix_prompt(vuln, _mask_secrets(snippet, mask_literals=False))
+    prompt = _fix_prompt(vuln, _mask_secrets(snippet, mask_literals=False), issue_line)
     provider = _get_provider()
     try:
         if provider == "ollama":

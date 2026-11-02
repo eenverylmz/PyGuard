@@ -43,11 +43,11 @@ def frame(shot: Image.Image, title: str = "") -> Image.Image:
     title_h = 0
     if title:
         f = font(52)
-        x0, y0, x1, y1 = draw.textbbox((0, 0), title, font=f)
-        while x1 - x0 > SIZE - 2 * MARGIN and f.size > 24:  # shrink a long title to one line
+        while draw.textlength(title, font=f) > SIZE - 2 * MARGIN and f.size > 24:  # shrink a long title to one line
             f = font(f.size - 2)
-            x0, y0, x1, y1 = draw.textbbox((0, 0), title, font=f)
-        title_h = (y1 - y0) + MARGIN // 2
+        # Font metrics, not the text's own box: every title sits at the same height whatever its letters
+        ascent, descent = f.getmetrics()
+        title_h = ascent + descent + MARGIN // 2
 
     # Fit the screenshot into the space left, never upscaling past 2x its own pixels
     box_w, box_h = SIZE - 2 * MARGIN, SIZE - 2 * MARGIN - title_h
@@ -57,7 +57,7 @@ def frame(shot: Image.Image, title: str = "") -> Image.Image:
     # without one the shot is centred
     top = MARGIN if title else (SIZE - shot.height) // 2
     if title:
-        draw.text(((SIZE - (x1 - x0)) / 2 - x0, top - y0), title, font=f, fill=TITLE_COLOR)
+        draw.text(((SIZE - draw.textlength(title, font=f)) / 2, top), title, font=f, fill=TITLE_COLOR, anchor="la")
     x = (SIZE - shot.width) // 2
     y = top + title_h
 

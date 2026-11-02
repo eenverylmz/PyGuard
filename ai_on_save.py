@@ -94,7 +94,8 @@ def fix_main():
         sys.stdout.write(json.dumps({"error": "Invalid finding."}) + "\n")
         return
     try:
-        sys.stdout.write(json.dumps({"fix": suggest_fix(found[0], str(req.get("snippet") or ""))}) + "\n")
+        fix = suggest_fix(found[0], str(req.get("snippet") or ""), req.get("issue_line"))
+        sys.stdout.write(json.dumps({"fix": fix}) + "\n")
     except RuntimeError as e:
         sys.stdout.write(json.dumps({"error": str(e)}) + "\n")
 

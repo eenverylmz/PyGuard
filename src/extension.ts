@@ -606,6 +606,24 @@ const _fixDocs = new Map<string, string>();
 let _fixCount = 0;
 const FIX_PLACEHOLDER = "<redacted secret>";
 
+const FIX_SYMBOL_KINDS = new Set([vscode.SymbolKind?.Function, vscode.SymbolKind?.Method, vscode.SymbolKind?.Constructor]);
+const FIX_MAX_LINES = 60;  // a longer function is sent as the finding's lines only
+
+// Smallest function or method around range, from the language's document symbols. A fix often needs the
+// lines that built the value (`query = "..." + id` above `db.execute(query)`), not just the finding's line.
+export function enclosingFunction(symbols: any[], range: vscode.Range): vscode.Range | undefined {
+  let best: vscode.Range | undefined;
+  const walk = (list: any[]) => {
+    for (const s of list || []) {
+      const r: vscode.Range | undefined = s.range ?? s.location?.range;  // DocumentSymbol or SymbolInformation
+      if (r && FIX_SYMBOL_KINDS.has(s.kind) && r.contains(range) && (!best || best.contains(r))) best = r;
+      walk(s.children);
+    }
+  };
+  walk(symbols);
+  return best && best.end.line - best.start.line < FIX_MAX_LINES ? best : undefined;
+}
+
 async function suggestFix(context: vscode.ExtensionContext, f: Finding) {
   if (!f.file_path || !f.line) return;
   let doc: vscode.TextDocument;
@@ -617,10 +635,16 @@ async function suggestFix(context: vscode.ExtensionContext, f: Finding) {
   }
   const start = Math.min(f.line - 1, doc.lineCount - 1);
   const end = Math.min(Math.max((f.end_line || f.line) - 1, start), doc.lineCount - 1);
-  const range = new vscode.Range(start, 0, end, doc.lineAt(end).text.length);
+  const findingRange = new vscode.Range(start, 0, end, doc.lineAt(end).text.length);
   const editor = await vscode.window.showTextDocument(doc);
-  editor.selection = new vscode.Selection(range.start, range.end);
-  editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  editor.selection = new vscode.Selection(findingRange.start, findingRange.end);
+  editor.revealRange(findingRange, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  let symbols: any[] = [];
+  try {
+    symbols = (await vscode.commands.executeCommand<any[]>("vscode.executeDocumentSymbolProvider", doc.uri)) || [];
+  } catch { /* no language support for this file: the finding's lines are sent */ }
+  const fn = enclosingFunction(symbols, findingRange);
+  const range = fn ? new vscode.Range(fn.start.line, 0, fn.end.line, doc.lineAt(fn.end.line).text.length) : findingRange;
 
   if (!vscode.workspace.getConfiguration("pyguard").get<boolean>("aiEnabled", false)) {
     const pick = await vscode.window.showInformationMessage("PyGuard: AI is off. Pick a model to get fix suggestions.", "Select AI model");
@@ -637,10 +661,12 @@ async function suggestFix(context: vscode.ExtensionContext, f: Finding) {
       { location: vscode.ProgressLocation.Notification, title: `PyGuard: asking ${aiLabel()} for a fix...`, cancellable: true },
       (_progress, token) => runAiScript(context, ["--fix"], JSON.stringify({
         finding: {
-          rule_id: f.rule_id, name: f.name, severity: f.severity, description: f.description, line: f.line,
-          end_line: f.end_line, code: f.code, cwe: f.cwe, file_path: f.file_path, language: f.language,
+          // line/end_line are the snippet's, so the prompt numbers the lines it shows
+          rule_id: f.rule_id, name: f.name, severity: f.severity, description: f.description, line: range.start.line + 1,
+          end_line: range.end.line + 1, code: f.code, cwe: f.cwe, file_path: f.file_path, language: f.language,
         },
         snippet,
+        issue_line: f.line,
       }), env, token)
     );
   } catch (err) {

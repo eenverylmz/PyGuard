@@ -438,6 +438,11 @@ PyGuard/
 
 **Changed:**
 - CWE IDs are always written as `CWE-89` (some rules used to report `CWE 89`)
+- Suggest fix sends the whole function around the finding (when the language reports one), so a fix can also change the line that built the value, e.g. a SQL string above `db.execute(query)`
+- Suggest fix prompt: keep the first line, change only what the issue needs, use placeholders instead of string formatting
+
+**Fixed:**
+- Reports and fix prompts no longer mask every `name = "..."` assignment, only values the secret scanner treats as secrets; a SQL query sent for a fix used to arrive as `<redacted secret>`. AI explanations keep masking every assigned value
 
 ### v1.4.0 — 2026-11-02
 

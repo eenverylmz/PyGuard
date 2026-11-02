@@ -3,7 +3,7 @@
 import dataclasses
 import re
 
-from core.generic_scanner import ASSIGN_RE, TOKEN_PATTERNS, _URL_USERINFO_RE
+from core.generic_scanner import ASSIGN_RE, TOKEN_PATTERNS, _URL_USERINFO_RE, is_secret_value
 
 REDACTED = "<redacted secret>"
 _QUOTED_RE = re.compile(r"""(["'`])((?:\\.|(?!\1).)*)\1""")
@@ -16,14 +16,19 @@ def _is_secret_finding(vuln) -> bool:
 def _mask_secrets(code: str, mask_literals=True) -> str:
     """Remove what the secret scanner's patterns match, every quoted value assigned to a name, and any
     other quoted word: a key passed by position has no name to go on. Text with spaces stays for the model.
-    mask_literals=False keeps unnamed quoted words (local reports, where paths and names matter)."""
+    mask_literals=False keeps unnamed quoted words and masks an assigned value only when the secret scanner
+    would call it a secret (local reports and fix prompts, where `query = "SELECT ..."` must stay readable)."""
     # shortcut: an unnamed literal with a space in it still passes, masking every literal would close that
     for pattern in TOKEN_PATTERNS:
         code = pattern.sub(REDACTED, code)
     code = _URL_USERINFO_RE.sub(f"://{REDACTED}@", code)
     if mask_literals:
         code = _QUOTED_RE.sub(lambda m: f"{m[1]}{REDACTED}{m[1]}" if len(m[2]) >= 4 and " " not in m[2] else m[0], code)
-    return ASSIGN_RE.sub(lambda m: m[0][:m.start(3) - m.start()] + REDACTED + m[2], code)
+    def assigned(m):
+        if not mask_literals and not is_secret_value(m[3], m[1]):
+            return m[0]
+        return m[0][:m.start(3) - m.start()] + REDACTED + m[2]
+    return ASSIGN_RE.sub(assigned, code)
 
 
 def _redact(vuln, secret_lines=frozenset(), mask_literals=True):
