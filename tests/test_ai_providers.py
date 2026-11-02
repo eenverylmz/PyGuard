@@ -806,3 +806,72 @@ def test_suggest_fix_reports_provider_errors(monkeypatch):
     vuln = Vulnerability(rule_id="PYG020", name="eval", severity="critical", description="d", line=1, code="")
     with pytest.raises(RuntimeError, match="AI unavailable: timeout"):
         ai.client.suggest_fix(vuln, "eval(x)")
+
+
+# ── OpenAI and Anthropic ───────────────────────────────────────────────────────
+
+def test_openai_uses_its_url_key_and_model(post, monkeypatch):
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.delenv("PYGUARD_OPENAI_MODEL", raising=False)
+    assert ai.client.explain_batch([finding()]) == REPLY
+    call = post.call_args
+    assert call.args == ("https://api.openai.com/v1/chat/completions",)
+    assert call.kwargs["headers"]["Authorization"] == f"Bearer {KEY}"
+    assert call.kwargs["json"]["model"] == "gpt-5-mini"
+
+
+def test_openai_missing_key_is_a_configuration_error(monkeypatch):
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    notes = ai.client.explain_batch([finding()])[0]["notes"]
+    assert "Configuration Error" in notes and "OPENAI_API_KEY" in notes
+
+
+class FakeAnthropic:
+    calls = []
+    reply = None
+
+    def __init__(self, **kwargs):
+        self.init = kwargs
+        self.messages = MagicMock(create=self._create(False))
+        self.beta = MagicMock(messages=MagicMock(create=self._create(True)))
+
+    def _create(self, beta):
+        def create(**params):
+            FakeAnthropic.calls.append((beta, self.init, params))
+            return FakeAnthropic.reply
+        return create
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    import anthropic
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.delenv("PYGUARD_ANTHROPIC_MODEL", raising=False)
+    monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
+    FakeAnthropic.calls = []
+    FakeAnthropic.reply = MagicMock(stop_reason="end_turn",
+                                    content=[MagicMock(type="thinking"), MagicMock(type="text", text=json.dumps(REPLY))])
+    return FakeAnthropic
+
+
+def test_anthropic_default_model_uses_refusal_fallbacks(claude):
+    assert ai.client.explain_batch([finding()]) == REPLY
+    beta, init, params = claude.calls[0]
+    assert beta and init["api_key"] == KEY and init["max_retries"] == 0
+    assert params["model"] == "claude-opus-5-5" and params["fallbacks"] == "default"
+    assert params["betas"] == ["server-side-fallback-2026-07-01"]
+
+
+def test_anthropic_other_models_skip_fallbacks(claude, monkeypatch):
+    monkeypatch.setenv("PYGUARD_ANTHROPIC_MODEL", "claude-haiku-5-5")
+    ai.client.explain_batch([finding()])
+    beta, _init, params = claude.calls[0]
+    assert not beta and "fallbacks" not in params and params["model"] == "claude-haiku-5-5"
+
+
+def test_anthropic_refusal_is_reported(claude):
+    claude.reply = MagicMock(stop_reason="refusal", content=[])
+    assert "declined" in ai.client.explain_batch([finding()])[0]["notes"]

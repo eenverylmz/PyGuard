@@ -2,7 +2,7 @@
 
 **AST-based static security analysis tool for Python and more — with AI-powered explanations.**
 
-PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via local Ollama, Google Gemini or OpenRouter.
+PyGuard scans source code for security vulnerabilities without executing it. It combines deterministic rule-based detection with optional AI-assisted remediation suggestions via local Ollama, Google Gemini, OpenRouter, OpenAI (ChatGPT models) or Anthropic (Claude models).
 
 > **Publisher:** eenverylmz &nbsp;|&nbsp; **Repository:** [github.com/eenverylmz/PyGuard](https://github.com/eenverylmz/PyGuard)
 
@@ -15,7 +15,7 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 - **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
 - **Modular rule engine** — add custom rules as standalone `.py` files
 - **Intra-function taint tracking** (Python) — a finding's confidence says whether the value is user input, unknown or constant
-- **AI explanations** — Ollama (local), Gemini or OpenRouter (cloud) powered remediation suggestions
+- **AI explanations** — Ollama (local), Gemini, OpenRouter, OpenAI or Anthropic (cloud) powered remediation suggestions
 - **Multi-language support** — Python (AST), C/C++/C#, JS/TS, Java, Go (tree-sitter), PHP, Rust (pattern-based)
 - **Project config** — `.pyguard.toml` for disabled rules, excludes and thresholds
 - **SARIF output** — for GitHub/Gitea code scanning and CI
@@ -129,6 +129,15 @@ Environment variables:
 - `PYGUARD_AI_PROVIDER=gemini`
 - `GEMINI_API_KEY=...`
 - `GEMINI_MODEL=models/gemini-2.5-flash-lite` (default)
+
+### OpenAI / Anthropic (Cloud)
+
+ChatGPT and Claude models through their own APIs. Both need an API key (platform.openai.com, platform.claude.com); a ChatGPT Plus or Claude Pro subscription does not include API access. Anthropic needs `pip install anthropic` (in `requirements.txt`).
+
+```bash
+PYGUARD_AI_PROVIDER=openai    OPENAI_API_KEY=...    pyguard app.py --ai   # PYGUARD_OPENAI_MODEL, default gpt-5-mini
+PYGUARD_AI_PROVIDER=anthropic ANTHROPIC_API_KEY=... pyguard app.py --ai   # PYGUARD_ANTHROPIC_MODEL, default claude-opus-5-5
+```
 
 ### OpenRouter (Cloud)
 
@@ -253,6 +262,8 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 | `pyguard.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
 | `pyguard.geminiModel` | `models/gemini-2.5-flash-lite` | Gemini model name |
 | `pyguard.openrouterModel` | `openrouter/auto` | OpenRouter model name |
+| `pyguard.openaiModel` | `gpt-5-mini` | OpenAI model name |
+| `pyguard.anthropicModel` | `claude-opus-5-5` | Anthropic model name |
 | `pyguard.minConfidence` | `0` | Hide findings below this confidence |
 
 `pyguard.pythonPath`, `pyguard.ollamaUrl` and `pyguard.aiProvider` are machine-scoped: set them in user settings, a workspace cannot override them.
@@ -380,7 +391,9 @@ PyGuard/
 │   ├── client.py           # Provider router, Gemini
 │   ├── background_ai.py    # AI report files for the CLI
 │   ├── ollama_client.py    # Local LLM via Ollama
-│   └── openrouter_client.py # OpenRouter chat API
+│   ├── openrouter_client.py # OpenRouter chat API (shared OpenAI-compatible call)
+│   ├── openai_client.py     # OpenAI chat API
+│   └── anthropic_client.py  # Anthropic Messages API (official SDK)
 ├── core/                   # Analysis core
 │   ├── analyzer.py         # Pipeline, suppression, dedupe
 │   ├── language_parser.py  # Language detection, parser selection
@@ -435,7 +448,7 @@ PyGuard/
 - Intra-function taint tracking for Python: a finding's confidence says whether the value is user input, unknown or constant
 - SARIF 2.1.0 output (`--sarif PATH`)
 - `.pyguard.toml` project config (`disable`, `exclude`, `min_confidence`, `severity`), `--no-config`
-- OpenRouter AI provider
+- OpenRouter, OpenAI and Anthropic AI providers; model picker with prices in the sidebar; Full report and Suggest fix buttons
 - VS Code: workspace scan (cancellable), Quick Fix to suppress a rule on a line, sidebar shows how many findings `.pyguard.toml` hid
 - `pyproject.toml` packaging with a `pyguard` command; GitHub Actions CI
 

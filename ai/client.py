@@ -1,10 +1,10 @@
 """
 PyGuard AI Client
 -----------------
-Unified AI backend: Ollama (local), Gemini or OpenRouter (cloud).
+Unified AI backend: Ollama (local), Gemini, OpenRouter, OpenAI or Anthropic (cloud).
 
 Provider is selected via environment variable:
-    PYGUARD_AI_PROVIDER=ollama|gemini|openrouter   (default: ollama)
+    PYGUARD_AI_PROVIDER=ollama|gemini|openrouter|openai|anthropic   (default: ollama)
 
 For Ollama:
     PYGUARD_OLLAMA_URL=http://localhost:11434
@@ -17,6 +17,14 @@ For Gemini:
 For OpenRouter:
     OPENROUTER_API_KEY=...
     PYGUARD_OPENROUTER_MODEL=openrouter/auto
+
+For OpenAI (ChatGPT models):
+    OPENAI_API_KEY=...
+    PYGUARD_OPENAI_MODEL=gpt-5-mini
+
+For Anthropic (Claude models):
+    ANTHROPIC_API_KEY=...
+    PYGUARD_ANTHROPIC_MODEL=claude-opus-5-5
 """
 
 import json
@@ -38,6 +46,8 @@ DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "llama3.2"
 DEFAULT_GEMINI_MODEL = "models/gemini-2.5-flash-lite"
 DEFAULT_OPENROUTER_MODEL = "openrouter/auto"
+DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
 
 
 
@@ -62,7 +72,17 @@ def _normalize_results(data) -> list[dict]:
 
 def _unknown_provider(provider: str) -> str:
     return (f"Configuration Error: unknown AI provider '{provider}'. "
-            "Set PYGUARD_AI_PROVIDER to ollama, gemini or openrouter.")
+            "Set PYGUARD_AI_PROVIDER to ollama, gemini, openrouter, openai or anthropic.")
+
+
+def _cloud_generate(provider: str):
+    """generate(prompt) -> text for a cloud provider; None for ollama or an unknown name."""
+    if provider == "gemini":
+        return _gemini_generate
+    if provider in ("openrouter", "openai", "anthropic"):
+        import importlib
+        return importlib.import_module(f"ai.{provider}_client").generate
+    return None
 
 
 def explain_single(vuln) -> str:
@@ -74,8 +94,8 @@ def explain_single(vuln) -> str:
         return _ollama_single(vuln)
     if provider == "gemini":
         return _explain_single_gemini(vuln)
-    if provider == "openrouter":
-        from ai.openrouter_client import generate
+    generate = _cloud_generate(provider)
+    if generate:
         return _explain_single(generate, vuln)
     return f"⚠️ {_unknown_provider(provider)}"
 
@@ -91,8 +111,8 @@ def explain_batch(findings: list) -> list[dict]:
         return _normalize_results(_ollama_batch(findings))
     if provider == "gemini":
         return _normalize_results(_explain_batch_gemini(findings))
-    if provider == "openrouter":
-        from ai.openrouter_client import generate
+    generate = _cloud_generate(provider)
+    if generate:
         return _normalize_results(_explain_batch(generate, findings))
     return _err(_unknown_provider(provider))
 
@@ -244,11 +264,8 @@ def suggest_fix(vuln, snippet: str) -> str:
             if not ok:
                 raise RuntimeError(msg)
             text = _call_ollama(prompt, num_predict=1024)
-        elif provider == "gemini":
-            text = _gemini_generate(prompt)
-        elif provider == "openrouter":
-            from ai.openrouter_client import generate
-            text = generate(prompt)
+        elif _cloud_generate(provider):
+            text = _cloud_generate(provider)(prompt)
         else:
             raise RuntimeError(_unknown_provider(provider))
     except RuntimeError:

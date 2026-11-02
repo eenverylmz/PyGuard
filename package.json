@@ -106,11 +106,13 @@
           "type": "string",
           "scope": "machine",
           "default": "ollama",
-          "enum": ["ollama", "gemini", "openrouter"],
+          "enum": ["ollama", "gemini", "openrouter", "openai", "anthropic"],
           "enumDescriptions": [
             "Local LLM via Ollama (no API key needed)",
             "Google Gemini cloud API (requires API key)",
-            "OpenRouter cloud API (requires API key)"
+            "OpenRouter cloud API (requires API key)",
+            "OpenAI API, ChatGPT models (requires API key)",
+            "Anthropic API, Claude models (requires API key)"
           ],
           "description": "AI backend for vulnerability explanations."
         },
@@ -134,6 +136,16 @@
           "type": "string",
           "default": "openrouter/auto",
           "description": "OpenRouter model name (only used when provider is openrouter)."
+        },
+        "pyguard.openaiModel": {
+          "type": "string",
+          "default": "gpt-5-mini",
+          "description": "OpenAI model name (only used when provider is openai)."
+        },
+        "pyguard.anthropicModel": {
+          "type": "string",
+          "default": "claude-opus-5-5",
+          "description": "Anthropic model name (only used when provider is anthropic)."
         },
         "pyguard.minConfidence": {
           "type": "number",

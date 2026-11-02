@@ -18,6 +18,14 @@ export const CLOUD_PROVIDERS: Record<string, CloudProvider | undefined> = {
     label: "OpenRouter", secret: "pyguard.openrouterApiKey", keyEnv: "OPENROUTER_API_KEY",
     modelEnv: "PYGUARD_OPENROUTER_MODEL", modelSetting: "openrouterModel", placeHolder: "sk-or-... (OpenRouter API Key)",
   },
+  openai: {
+    label: "OpenAI", secret: "pyguard.openaiApiKey", keyEnv: "OPENAI_API_KEY",
+    modelEnv: "PYGUARD_OPENAI_MODEL", modelSetting: "openaiModel", placeHolder: "sk-... (OpenAI API Key, not a ChatGPT login)",
+  },
+  anthropic: {
+    label: "Anthropic", secret: "pyguard.anthropicApiKey", keyEnv: "ANTHROPIC_API_KEY",
+    modelEnv: "PYGUARD_ANTHROPIC_MODEL", modelSetting: "anthropicModel", placeHolder: "sk-ant-... (Anthropic API Key, not a Claude login)",
+  },
 };
 
 export function currentProvider(): string {
@@ -137,6 +145,19 @@ async function listModels(provider: string, key: string | undefined): Promise<Mo
       return (body.data || []).filter((m: any) => m.id).map((m: any) => ({ id: String(m.id), price: priceText(m.pricing) }))
         .sort((a: Model, b: Model) => Number(b.price === "free") - Number(a.price === "free") || a.id.localeCompare(b.id));
     }
+    if (provider === "openai") {
+      if (!key) return [];
+      const body = await getJson("https://api.openai.com/v1/models", { Authorization: `Bearer ${key}` });
+      // The list also holds embedding, audio and image models; keep the chat families
+      return ids((body.data || []).filter((m: any) => /^(gpt-|o\d|chatgpt-)/.test(String(m.id))), "id")
+        .filter((m) => !/(audio|realtime|transcribe|tts|image|search)/.test(m.id))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    if (provider === "anthropic") {
+      if (!key) return [];
+      const body = await getJson("https://api.anthropic.com/v1/models?limit=1000", { "x-api-key": key, "anthropic-version": "2023-06-01" });
+      return ids(body.data || [], "id");
+    }
     if (provider === "gemini") {
       if (!key) return [];
       // Key in a header, not the URL, so it stays out of logs
@@ -170,8 +191,13 @@ export async function selectAiModel(context: vscode.ExtensionContext): Promise<v
     { location: vscode.ProgressLocation.Window, title: `PyGuard: loading ${label} models` },
     () => Promise.all([listModels(provider, key), provider === "openrouter" ? openrouterUsage(key) : undefined])
   );
-  // Gemini's API reports neither prices nor usage
-  const note = provider === "gemini" ? "prices and usage: aistudio.google.com" : usage;
+  // These APIs report neither prices nor usage
+  const notes: Record<string, string> = {
+    gemini: "prices and usage: aistudio.google.com",
+    openai: "paid API; prices and usage: platform.openai.com",
+    anthropic: "paid API; prices and usage: platform.claude.com",
+  };
+  const note = notes[provider] ?? usage;
   let model: string | undefined;
   if (models.length) {
     const pick = await vscode.window.showQuickPick(
@@ -205,6 +231,8 @@ export async function selectProvider(context: vscode.ExtensionContext): Promise<
       { label: "$(server) Ollama (Local)", description: "No API key needed.", value: "ollama" },
       { label: "$(cloud) Gemini (Cloud)", description: "Requires API key.", value: "gemini" },
       { label: "$(cloud) OpenRouter (Cloud)", description: "Requires API key.", value: "openrouter" },
+      { label: "$(cloud) OpenAI: ChatGPT models (Cloud)", description: "Requires an OpenAI API key.", value: "openai" },
+      { label: "$(cloud) Anthropic: Claude models (Cloud)", description: "Requires an Anthropic API key.", value: "anthropic" },
     ],
     { title: "PyGuard: Select AI Provider", placeHolder: "Current: " + currentProvider() },
   );

@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gemini = ["google-genai~=1.73"]
+anthropic = ["anthropic~=2.3"]
 
 [project.scripts]
 pyguard = "cli:main"
