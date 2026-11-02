@@ -213,6 +213,55 @@ def _explain_batch(generate, findings: list) -> list[dict]:
         return _err(f"AI unavailable: {e}")
 
 
+_FENCE_RE = re.compile(r"```[\w+-]*\n([\s\S]*?)```")
+
+
+def _fix_prompt(vuln, snippet: str) -> str:
+    end = getattr(vuln, "end_line", None) or vuln.line
+    return f"""You are a security engineer. Fix this {getattr(vuln, "language", None) or ""} code.
+
+Issue: {vuln.name} ({getattr(vuln, "cwe", None) or vuln.rule_id}): {vuln.description}
+
+Code, lines {vuln.line}-{end} of the file:
+```
+{snippet}
+```
+
+Reply with ONLY the corrected replacement for exactly these lines, in one code block.
+Keep the indentation and everything unrelated to the issue unchanged.
+If a value appears as {REDACTED}, read it from an environment variable instead of writing a literal."""
+
+
+def suggest_fix(vuln, snippet: str) -> str:
+    """Replacement for snippet (the finding's lines). Raises RuntimeError with a user-facing message."""
+    # Secrets are masked; other literals stay, or the replacement would come back masked
+    prompt = _fix_prompt(vuln, _mask_secrets(snippet, mask_literals=False))
+    provider = _get_provider()
+    try:
+        if provider == "ollama":
+            from ai.ollama_client import _call_ollama, _check_ollama
+            ok, msg = _check_ollama()
+            if not ok:
+                raise RuntimeError(msg)
+            text = _call_ollama(prompt, num_predict=1024)
+        elif provider == "gemini":
+            text = _gemini_generate(prompt)
+        elif provider == "openrouter":
+            from ai.openrouter_client import generate
+            text = generate(prompt)
+        else:
+            raise RuntimeError(_unknown_provider(provider))
+    except RuntimeError:
+        raise
+    except Exception as e:
+        raise RuntimeError("AI quota exhausted. Try again later." if "RESOURCE_EXHAUSTED" in str(e) else f"AI unavailable: {e}") from None
+    fence = _FENCE_RE.search(text)
+    fix = (fence.group(1) if fence else text).rstrip("\n")
+    if not fix.strip():
+        raise RuntimeError("The model returned no code.")
+    return fix
+
+
 class _AiFailure(list):
     """Our own error list, so a model reply can never pass for one."""
 

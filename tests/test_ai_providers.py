@@ -712,6 +712,20 @@ def test_sidebar_gets_the_hidden_count(dist, tmp_path):
 
 
 @needs_node
+@pytest.mark.parametrize("settings, label", [
+    ({}, "AI off"),
+    ({"aiEnabled": True, "ollamaModel": "llama3.2"}, "Ollama · llama3.2"),
+    ({"aiEnabled": True, "aiProvider": "openrouter", "openrouterModel": "x/y"}, "OpenRouter · x/y"),
+])
+def test_sidebar_shows_the_ai_model(dist, tmp_path, settings, label):
+    target = tmp_path / "a.py"
+    target.write_text("x = 1\n")
+    out = harness(dist, ROOT, "save", str(target),
+                  env={"HARNESS_SETTINGS": json.dumps({"pythonPath": sys.executable, **settings})})
+    assert out["ai"] == label
+
+
+@needs_node
 def test_rescan_replaces_its_files_hidden_count(dist, tmp_path):
     (tmp_path / ".pyguard.toml").write_text('disable = ["PYG020"]\n')
     out = run_variant(dist, tmp_path, "rescan", four_files(tmp_path))
@@ -731,3 +745,64 @@ def test_late_error_from_an_abandoned_request_does_not_fail_the_scan(dist, tmp_p
     out = harness(dist, ROOT, "save", str(target), env={"HARNESS_SETTINGS": json.dumps(
         {"pythonPath": str(bridge), "aiEnabled": False})})
     assert out["statuses"][-1] == ["ready", None] and out["findings"] == []
+
+
+@needs_node
+def test_openrouter_price_text(dist):
+    script = """
+const Module = require("module"); const load = Module._load;
+Module._load = (r, ...a) => (r === "vscode" ? {} : load(r, ...a));
+const { priceText } = require(process.argv[1] + "/aiKey.js");
+console.log(JSON.stringify([
+  { prompt: "0", completion: "0" }, { prompt: "0.00000005", completion: "0.0000005" },
+  { prompt: "-1", completion: "-1" }, undefined,
+].map(priceText)));
+"""
+    out = subprocess.run(["node", "-e", script, str(dist)], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == ["free", "$0.05 in / $0.5 out per 1M tokens", "price varies", None]
+
+
+# ── Sidebar: full report and suggest fix ───────────────────────────────────────
+
+FIX_SECRET = "sk_live_" + "abcdef1234567890XYZ"  # split so secret scanners skip this file
+
+
+def test_report_mode_writes_a_redacted_report_with_ai_text(tmp_path):
+    out = tmp_path / "r" / "report.html"
+    findings = [
+        {"rule_id": "PYG001", "name": "Hardcoded secret", "severity": "high", "description": "d", "line": 1,
+         "code": f'KEY = "{FIX_SECRET}"', "cwe": "CWE-798", "file_path": "a.py"},
+        {"rule_id": "PYG020", "name": "eval", "severity": "critical", "description": "d", "line": 2,
+         "code": "eval(x)", "file_path": "a.py", "ai": {"risk": "runs code", "fix": "use ast.literal_eval"}},
+    ]
+    result = subprocess.run([sys.executable, ROOT / "ai_on_save.py", "--report", out], input=json.dumps(findings),
+                            capture_output=True, text=True, check=True, cwd=ROOT)
+    assert json.loads(result.stdout)["path"] == str(out)
+    html = out.read_text()
+    assert FIX_SECRET not in html and "use ast.literal_eval" in html
+
+
+def test_suggest_fix_returns_the_code_block_and_masks_secrets(monkeypatch):
+    import ai.openrouter_client
+    from core.result import Vulnerability
+    prompts = []
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "openrouter")
+    monkeypatch.setattr(ai.openrouter_client, "generate",
+                        lambda p: prompts.append(p) or "Here:\n```python\nKEY = os.environ[\"KEY\"]\n```\nDone.")
+    vuln = Vulnerability(rule_id="PYG001", name="Hardcoded secret", severity="high", description="d", line=3,
+                         code="", cwe="CWE-798", language="python")
+    assert ai.client.suggest_fix(vuln, f'KEY = "{FIX_SECRET}"') == 'KEY = os.environ["KEY"]'
+    assert FIX_SECRET not in prompts[0] and "lines 3-3" in prompts[0]
+
+
+def test_suggest_fix_reports_provider_errors(monkeypatch):
+    import ai.openrouter_client
+    from core.result import Vulnerability
+
+    def down(_prompt):
+        raise ConnectionError("timeout")
+    monkeypatch.setenv("PYGUARD_AI_PROVIDER", "openrouter")
+    monkeypatch.setattr(ai.openrouter_client, "generate", down)
+    vuln = Vulnerability(rule_id="PYG020", name="eval", severity="critical", description="d", line=1, code="")
+    with pytest.raises(RuntimeError, match="AI unavailable: timeout"):
+        ai.client.suggest_fix(vuln, "eval(x)")

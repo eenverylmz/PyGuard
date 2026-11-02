@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import * as cp from "child_process";
 import * as path from "path";
-import { CLOUD_PROVIDERS, currentProvider, ensureApiKey, setApiKey, clearApiKey, selectProvider } from "./aiKey";
+import { CLOUD_PROVIDERS, currentProvider, ensureApiKey, setApiKey, clearApiKey, selectProvider, selectAiModel, aiLabel } from "./aiKey";
 import { PyGuardSidebarProvider } from "./SidebarProvider";
 
 // ── Diagnostics ────────────────────────────────────────────────────────────────
@@ -527,6 +527,152 @@ function cancelAi() {
   _aiProc = null;
 }
 
+// Environment for ai_on_save.py: provider, model and key from the settings and SecretStorage.
+async function aiEnv(context: vscode.ExtensionContext): Promise<Record<string, string>> {
+  const aiCfg = vscode.workspace.getConfiguration("pyguard");
+  const provider = currentProvider();
+  // Defaults come from package.json; an emptied setting falls back to ai/client.py's.
+  const env: Record<string, string> = { ...process.env } as any;
+  const setEnv = (name: string, value: string | undefined) => { if (value) env[name] = value; };
+  env["PYGUARD_AI_PROVIDER"] = provider;
+
+  const cloud = CLOUD_PROVIDERS[provider];
+  if (cloud) {
+    setEnv(cloud.modelEnv, aiCfg.get<string>(cloud.modelSetting));
+    try {
+      setEnv(cloud.keyEnv, await context.secrets.get(cloud.secret));
+    } catch {
+      console.error("[PyGuard] could not read the API key");
+    }
+  } else {
+    // An unknown provider also lands here: ai/client.py answers it with a clear error.
+    setEnv("PYGUARD_OLLAMA_MODEL", aiCfg.get<string>("ollamaModel"));
+    setEnv("PYGUARD_OLLAMA_URL", aiCfg.get<string>("ollamaUrl"));
+  }
+  return env;
+}
+
+// Runs ai_on_save.py with args, input on stdin, and resolves its JSON answer.
+function runAiScript(
+  context: vscode.ExtensionContext, args: string[], input: string, env: Record<string, string>,
+  token?: vscode.CancellationToken
+): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const proc = cp.spawn(getPythonPath(), [path.join(context.extensionPath, "ai_on_save.py"), ...args], {
+      cwd: context.extensionPath, env, stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => proc.kill(), AI_KILL_MS);
+    token?.onCancellationRequested(() => proc.kill());
+    proc.on("error", (err) => { clearTimeout(timer); reject(err); });
+    proc.stdout!.on("data", (d: Buffer) => (stdout += d.toString()));
+    proc.stderr!.on("data", (d: Buffer) => (stderr += d.toString()));
+    proc.stdin!.on("error", () => { /* reported through close */ });
+    proc.stdin!.end(input);
+    proc.on("close", () => {
+      clearTimeout(timer);
+      if (token?.isCancellationRequested) return reject(new vscode.CancellationError());
+      try {
+        resolve(JSON.parse(stdout.trim().split("\n").pop() || ""));
+      } catch {
+        reject(new Error(stderr.trim().split("\n").pop() || "no answer from ai_on_save.py"));
+      }
+    });
+  });
+}
+
+async function fullReport(context: vscode.ExtensionContext, findings: Finding[]) {
+  if (!findings.length) {
+    vscode.window.showInformationMessage("PyGuard: nothing to report yet. Save a file or scan the workspace first.");
+    return;
+  }
+  const out = path.join(context.globalStorageUri.fsPath, "pyguard_report.html");
+  require("fs").mkdirSync(path.dirname(out), { recursive: true });
+  try {
+    const result = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "PyGuard: building the report..." },
+      () => runAiScript(context, ["--report", out], JSON.stringify(findings), { ...process.env } as any)
+    );
+    if (!result.path) throw new Error(result.error || "no report written");
+    await vscode.env.openExternal(vscode.Uri.file(path.resolve(context.extensionPath, result.path)));
+  } catch (err) {
+    vscode.window.showErrorMessage(`PyGuard: could not build the report: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+// Proposed file contents for the diff view, keyed by the pyguard-fix: URI.
+const _fixDocs = new Map<string, string>();
+let _fixCount = 0;
+const FIX_PLACEHOLDER = "<redacted secret>";
+
+async function suggestFix(context: vscode.ExtensionContext, f: Finding) {
+  if (!f.file_path || !f.line) return;
+  let doc: vscode.TextDocument;
+  try {
+    doc = await vscode.workspace.openTextDocument(f.file_path);
+  } catch (err) {
+    vscode.window.showErrorMessage(`PyGuard: could not open ${f.file_path}: ${err}`);
+    return;
+  }
+  const start = Math.min(f.line - 1, doc.lineCount - 1);
+  const end = Math.min(Math.max((f.end_line || f.line) - 1, start), doc.lineCount - 1);
+  const range = new vscode.Range(start, 0, end, doc.lineAt(end).text.length);
+  const editor = await vscode.window.showTextDocument(doc);
+  editor.selection = new vscode.Selection(range.start, range.end);
+  editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+
+  if (!vscode.workspace.getConfiguration("pyguard").get<boolean>("aiEnabled", false)) {
+    const pick = await vscode.window.showInformationMessage("PyGuard: AI is off. Pick a model to get fix suggestions.", "Select AI model");
+    if (pick) await selectAiModel(context);
+    if (!vscode.workspace.getConfiguration("pyguard").get<boolean>("aiEnabled", false)) return;
+  }
+
+  const version = doc.version;
+  const snippet = doc.getText(range);
+  let result: any;
+  try {
+    const env = await aiEnv(context);
+    result = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `PyGuard: asking ${aiLabel()} for a fix...`, cancellable: true },
+      (_progress, token) => runAiScript(context, ["--fix"], JSON.stringify({
+        finding: {
+          rule_id: f.rule_id, name: f.name, severity: f.severity, description: f.description, line: f.line,
+          end_line: f.end_line, code: f.code, cwe: f.cwe, file_path: f.file_path, language: f.language,
+        },
+        snippet,
+      }), env, token)
+    );
+  } catch (err) {
+    if (!(err instanceof vscode.CancellationError)) {
+      vscode.window.showErrorMessage(`PyGuard: fix suggestion failed: ${err instanceof Error ? err.message : err}`);
+    }
+    return;
+  }
+  if (result.error || typeof result.fix !== "string") {
+    vscode.window.showErrorMessage(`PyGuard: fix suggestion failed: ${result.error || "no fix returned"}`);
+    return;
+  }
+
+  const fix: string = result.fix;
+  const text = doc.getText();
+  const fixUri = vscode.Uri.from({ scheme: "pyguard-fix", path: doc.uri.path, query: String(++_fixCount) });
+  _fixDocs.set(fixUri.toString(), text.slice(0, doc.offsetAt(range.start)) + fix + text.slice(doc.offsetAt(range.end)));
+  await vscode.commands.executeCommand("vscode.diff", doc.uri, fixUri, `${path.basename(doc.fileName)}: PyGuard fix for ${f.rule_id} (Ln ${f.line})`);
+
+  const warning = fix.includes(FIX_PLACEHOLDER) ? ` It contains ${FIX_PLACEHOLDER}; replace it before saving.` : "";
+  const choice = await vscode.window.showInformationMessage(`PyGuard: apply the suggested fix for "${f.name}"?${warning}`, "Apply", "Discard");
+  _fixDocs.delete(fixUri.toString());
+  if (choice !== "Apply") return;
+  if (doc.version !== version) {
+    vscode.window.showWarningMessage("PyGuard: the file changed since the suggestion. Ask for a new fix.");
+    return;
+  }
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, range, fix);
+  if (await vscode.workspace.applyEdit(edit)) await vscode.window.showTextDocument(doc);
+}
+
 function runAiExplain(
   findings: Finding[],
   shown: Finding[],
@@ -545,26 +691,9 @@ function runAiExplain(
   try { require("fs").accessSync(aiScript); } catch { return; }
 
   const provider = currentProvider();
+  aiEnv(extensionContext).then(spawnAiProcess);
 
-  // Defaults come from package.json; an emptied setting falls back to ai/client.py's.
-  const env: Record<string, string> = { ...process.env } as any;
-  const setEnv = (name: string, value: string | undefined) => { if (value) env[name] = value; };
-  env["PYGUARD_AI_PROVIDER"] = provider;
-
-  const cloud = CLOUD_PROVIDERS[provider];
-  if (cloud) {
-    setEnv(cloud.modelEnv, aiCfg.get<string>(cloud.modelSetting));
-    Promise.resolve(extensionContext.secrets.get(cloud.secret))
-      .then((key) => setEnv(cloud.keyEnv, key), () => console.error("[PyGuard] could not read the API key"))
-      .then(spawnAiProcess);
-  } else {
-    // An unknown provider also lands here: ai/client.py answers it with a clear error.
-    setEnv("PYGUARD_OLLAMA_MODEL", aiCfg.get<string>("ollamaModel"));
-    setEnv("PYGUARD_OLLAMA_URL", aiCfg.get<string>("ollamaUrl"));
-    spawnAiProcess();
-  }
-
-  function spawnAiProcess() {
+  function spawnAiProcess(env: Record<string, string>) {
     if (generation !== _aiGeneration) return;
 
     const proc = cp.spawn(python, [aiScript], {
@@ -640,6 +769,27 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand("pyguard.selectProvider", async () => {
       await selectProvider(context);
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("pyguard.selectAiModel", () => selectAiModel(context))
+  );
+  sidebar.onSelectAi(() => { vscode.commands.executeCommand("pyguard.selectAiModel"); });
+  context.subscriptions.push(
+    vscode.commands.registerCommand("pyguard.fullReport", () => fullReport(context, sidebar.findings as Finding[]))
+  );
+  sidebar.onFullReport(() => { vscode.commands.executeCommand("pyguard.fullReport"); });
+  sidebar.onSuggestFix((f) => suggestFix(context, f as Finding));
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider("pyguard-fix", {
+      provideTextDocumentContent: (uri) => _fixDocs.get(uri.toString()) ?? "",
+    })
+  );
+  sidebar.setAi(aiLabel());
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("pyguard")) sidebar.setAi(aiLabel());
     })
   );
 

@@ -9,6 +9,7 @@ interface Finding {
   description: string;
   line: number;
   col?: number;
+  end_line?: number;
   code: string;
   cwe?: string;
   file_path?: string;
@@ -27,8 +28,34 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   private _hidden = 0; // findings .pyguard.toml hid from _findings
   private _status?: { status: ScanStatus; message?: string };
   private _onScanWorkspace?: () => void;
+  private _onSelectAi?: () => void;
+  private _onFullReport?: () => void;
+  private _onSuggestFix?: (f: Finding) => void;
+  private _ai = "";  // current AI provider · model label, shown under the scan button
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
+
+  public onSelectAi(cb: () => void): void {
+    this._onSelectAi = cb;
+  }
+
+  public onFullReport(cb: () => void): void {
+    this._onFullReport = cb;
+  }
+
+  public onSuggestFix(cb: (f: Finding) => void): void {
+    this._onSuggestFix = cb;
+  }
+
+  // What the sidebar shows now, AI explanations included; the full report is built from it.
+  public get findings(): Finding[] {
+    return this._findings || [];
+  }
+
+  public setAi(label: string): void {
+    this._ai = label;
+    this._view?.webview.postMessage({ command: "setAi", label });
+  }
 
   public onScanWorkspace(cb: () => void): void {
     this._onScanWorkspace = cb;
@@ -54,6 +81,13 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         this._replay();
       } else if (msg.type === "scanWorkspace") {
         this._onScanWorkspace?.();
+      } else if (msg.type === "selectAi") {
+        this._onSelectAi?.();
+      } else if (msg.type === "fullReport") {
+        this._onFullReport?.();
+      } else if (msg.command === "suggestFix") {
+        const f = this._findings?.find((x) => x.id === msg.id);
+        if (f) this._onSuggestFix?.(f);
       } else if (msg.command === "openFinding" && msg.file_path && msg.line) {
         vscode.workspace
           .openTextDocument(msg.file_path)
@@ -100,6 +134,7 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   private _replay() {
     if (this._findings) this.updateFindings(this._findings);
     if (this._status) this.setStatus(this._status.status, this._status.message);
+    if (this._ai) this.setAi(this._ai);
   }
 
   private _getShellHtml(): string {
@@ -156,7 +191,29 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
   #scan:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground)); }
   [aria-disabled="true"] { cursor: default; }
   #scan[aria-disabled="true"]:hover { background: var(--vscode-button-secondaryBackground, var(--vscode-button-background)); }
-  #scan:focus-visible, .link:focus-visible, .toggle:focus-visible { outline-offset: 1px; }
+  #ai {
+    flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0;
+    min-height: 24px; padding: 0 8px; border-radius: 2px; color: var(--muted);
+    border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, transparent));
+    background: var(--vscode-dropdown-background, transparent);
+  }
+  #ai:hover { color: var(--vscode-foreground); }
+  #ai-text { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #report {
+    flex: none; display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border-radius: 2px;
+    color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+    background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+  }
+  #report:hover, .fix:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground)); }
+  #report[aria-disabled="true"] { opacity: .5; }
+  #report[aria-disabled="true"]:hover { background: var(--vscode-button-secondaryBackground, var(--vscode-button-background)); }
+  .actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .fix {
+    display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border-radius: 2px;
+    color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+    background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+  }
+  #report:focus-visible, .fix:focus-visible, #ai:focus-visible, #scan:focus-visible, .link:focus-visible, .toggle:focus-visible { outline-offset: 1px; }
   #bar { position: relative; height: 2px; margin: 8px -8px 0; overflow: hidden; }
   #bar::after {
     content: ""; position: absolute; inset: 0 60% 0 0;
@@ -271,6 +328,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       <h1>PyGuard</h1>
       <span id="meta" role="status"><span id="meta-text"></span><span id="meta-sep" class="sr"></span><span id="hidden-note"></span></span>
       <button type="button" id="scan"></button>
+      <button type="button" id="ai" title="Select AI model"><span class="sr">Select AI model: </span><span id="ai-text">AI off</span></button>
+      <button type="button" id="report" aria-disabled="true" title="Open an HTML report of these findings in the browser"></button>
     </div>
     <div id="controls" hidden>
       <div class="toggles" role="group" aria-label="Filter by severity" id="toggles"></div>
@@ -299,6 +358,9 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9zM10.5 10.5l3 3',
       spinner: 'M8 2a6 6 0 1 0 6 6',
       scan: 'M2 5V2.5h3M11 2.5h3V5M14 11v2.5h-3M5 13.5H2V11M4.5 8h7',
+      report: 'M4 1.5h5.5l3 3v10h-8.5zM9.5 1.5v3h3M6 8h4.5M6 10.5h4.5',
+      wand: 'M2.5 13.5l7-7M8 4.5l1.5-1.5M11.5 1.5v2M10.5 2.5h2M13.5 6v2M12.5 7h2M4.5 2v2M3.5 3h2',
+      chip: 'M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14',
     };
     const FILE_CAP = 50; // rendered per file until "Show more"; search and counts always cover everything
     const LOW_CONFIDENCE = 0.5;
@@ -387,6 +449,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         (f.code ? '<pre><code>' + esc(f.code) + '</code></pre>' : '') +
         (explanation ? '<section class="ai"><h3>AI explanation</h3>' +
           (source ? '<p class="via">' + esc(source) + '</p>' : '') + '<p>' + esc(explanation) + '</p></section>' : '') +
+        (canOpen && f.rule_id !== 'PYGERR' ? '<div class="actions"><button type="button" class="fix" data-id="' + esc(f.id) + '"' +
+          ' aria-label="Suggest fix for ' + esc(f.name) + ', line ' + esc(f.line) + '">' + icon('wand') + ' Suggest fix</button></div>' : '') +
       '</li>';
     }
 
@@ -443,6 +507,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
       const lowCount = findings.filter(isLow).length;
       $('low-row').hidden = !lowCount;
       $('low-text').textContent = 'Hide below 50% confidence (' + lowCount + ')';
+      const report = $('report');
+      if (report.getAttribute('aria-disabled') !== String(!findings.length)) report.setAttribute('aria-disabled', String(!findings.length));
       const scan = $('scan');
       if (scan.getAttribute('aria-disabled') !== String(scanning)) {
         scan.innerHTML = scanning ? icon('spinner', 'spin') + ' Scanning...' : icon('scan') + ' Scan workspace';
@@ -509,6 +575,13 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
     q.addEventListener('input', () => { state.query = q.value; render(); });
     $('low').addEventListener('change', () => { state.hideLow = $('low').checked; render(); });
     $('scan').addEventListener('click', scanWorkspace);
+    $('ai').insertAdjacentHTML('afterbegin', icon('chip'));
+    $('ai').insertAdjacentHTML('beforeend', icon('chevron'));
+    $('ai').addEventListener('click', () => vscode.postMessage({ type: 'selectAi' }));
+    $('report').innerHTML = icon('report') + ' Full report';
+    $('report').addEventListener('click', () => {
+      if ($('report').getAttribute('aria-disabled') !== 'true') vscode.postMessage({ type: 'fullReport' });
+    });
 
     content.addEventListener('click', (e) => {
       if (e.target.closest('#clear')) {
@@ -520,6 +593,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         return;
       }
       if (e.target.closest('#scan-empty')) { scanWorkspace(); return; }
+      const fix = e.target.closest('.fix');
+      if (fix) { vscode.postMessage({ command: 'suggestFix', id: fix.dataset.id }); return; }
       const more = e.target.closest('.more');
       if (more) {
         const path = more.dataset.path;
@@ -551,6 +626,8 @@ export class PyGuardSidebarProvider implements vscode.WebviewViewProvider {
         setFindings(Array.isArray(msg.findings) ? msg.findings : []);
         state.hidden = Number(msg.hidden) || 0;
         render();
+      } else if (msg.command === 'setAi') {
+        $('ai-text').textContent = String(msg.label || '');
       } else if (msg.command === 'setStatus') {
         state.status = msg.status;
         state.message = msg.message;

@@ -41,6 +41,8 @@ const vscode = {
   workspace: {
     getConfiguration: () => ({ get: (k, d) => (k in settings ? settings[k] : d) }),
     onDidSaveTextDocument: () => noop,
+    onDidChangeConfiguration: () => noop,
+    registerTextDocumentContentProvider: () => noop,
     findFiles: async () => JSON.parse(arg).map((fsPath) => ({ fsPath })),
     asRelativePath: (uri) => uri.fsPath,
     getWorkspaceFolder: () => ({ uri: { fsPath: process.env.HARNESS_ROOT } }),
@@ -56,6 +58,7 @@ const vscode = {
     registerWebviewViewProvider: (_id, provider) => {
       provider.updateFindings = (f) => { sidebarLog.findings = f; };
       provider.setStatus = (status, message) => sidebarLog.statuses.push([status, message]);
+      provider.setAi = (label) => { sidebarLog.ai = label; };
       return noop;
     },
   },

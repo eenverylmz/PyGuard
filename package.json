@@ -47,6 +47,14 @@
       {
         "command": "pyguard.selectProvider",
         "title": "PyGuard: Select AI Provider"
+      },
+      {
+        "command": "pyguard.selectAiModel",
+        "title": "PyGuard: Select AI Model"
+      },
+      {
+        "command": "pyguard.fullReport",
+        "title": "PyGuard: Open Full Report"
       }
     ],
     "viewsContainers": {

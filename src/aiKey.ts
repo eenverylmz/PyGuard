@@ -97,16 +97,61 @@ export function aiLabel(): string {
   return `${cloud ? cloud.label : "Ollama"} · ${cfg.get<string>(cloud ? cloud.modelSetting : "ollamaModel") || "default"}`;
 }
 
-async function ollamaModels(): Promise<string[]> {
-  const url = vscode.workspace.getConfiguration("pyguard").get<string>("ollamaUrl") || "http://localhost:11434";
+async function getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+interface Model { id: string; price?: string }
+
+// OpenRouter prices are USD per token as strings; negative means it depends on the routed model.
+export function priceText(pricing: any): string | undefined {
+  const input = Number(pricing?.prompt), output = Number(pricing?.completion);
+  if (!Number.isFinite(input) || !Number.isFinite(output)) return undefined;
+  if (input < 0 || output < 0) return "price varies";
+  if (input === 0 && output === 0) return "free";
+  const perM = (n: number) => "$" + Number((n * 1e6).toPrecision(3));
+  return `${perM(input)} in / ${perM(output)} out per 1M tokens`;
+}
+
+// Credits spent and left on this key; undefined when OpenRouter does not answer.
+async function openrouterUsage(key: string | undefined): Promise<string | undefined> {
+  if (!key) return undefined;
   try {
-    const res = await fetch(new URL("/api/tags", url), { signal: AbortSignal.timeout(3000) });
-    const body = (await res.json()) as { models?: { name?: string }[] };
-    return (body.models || []).map((m) => m.name || "").filter(Boolean);
+    const { data } = await getJson("https://openrouter.ai/api/v1/key", { Authorization: `Bearer ${key}` });
+    const usd = (n: number) => "$" + Number(n).toFixed(2);
+    const left = data.limit == null ? "no limit" : `${usd(data.limit_remaining ?? data.limit - data.usage)} left`;
+    return `Used ${usd(data.usage)}, ${left}${data.is_free_tier ? " (free tier)" : ""}`;
   } catch {
-    return [];  // server down: the user types the name instead
+    return undefined;
   }
 }
+
+// Models the provider offers; [] when it cannot be reached, so the user types the name instead.
+async function listModels(provider: string, key: string | undefined): Promise<Model[]> {
+  const ids = (list: any[], field: string) => list.map((m) => ({ id: String(m[field] || "") })).filter((m) => m.id);
+  try {
+    if (provider === "openrouter") {
+      const body = await getJson("https://openrouter.ai/api/v1/models");
+      return (body.data || []).filter((m: any) => m.id).map((m: any) => ({ id: String(m.id), price: priceText(m.pricing) }))
+        .sort((a: Model, b: Model) => Number(b.price === "free") - Number(a.price === "free") || a.id.localeCompare(b.id));
+    }
+    if (provider === "gemini") {
+      if (!key) return [];
+      // Key in a header, not the URL, so it stays out of logs
+      const body = await getJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { "x-goog-api-key": key });
+      return ids((body.models || []).filter((m: any) => (m.supportedGenerationMethods || []).includes("generateContent")), "name");
+    }
+    const url = vscode.workspace.getConfiguration("pyguard").get<string>("ollamaUrl") || "http://localhost:11434";
+    const body = await getJson(new URL("/api/tags", url).toString());
+    return ids(body.models || [], "name").map((m) => ({ ...m, price: "free, local" }));
+  } catch {
+    return [];
+  }
+}
+
+const TYPE_NAME = "$(edit) Enter a model name...";
 
 // Provider, then model; turns AI on, since picking a model means the user wants it.
 export async function selectAiModel(context: vscode.ExtensionContext): Promise<void> {
@@ -114,17 +159,36 @@ export async function selectAiModel(context: vscode.ExtensionContext): Promise<v
   if (!provider) return;
   const cfg = vscode.workspace.getConfiguration("pyguard");
   const cloud = CLOUD_PROVIDERS[provider];
+  const label = cloud ? cloud.label : "Ollama";
   const setting = cloud ? cloud.modelSetting : "ollamaModel";
   const current = cfg.get<string>(setting) || "";
+  // Gemini lists models only with a key, so ask for it before the list
+  if (cloud && !await context.secrets.get(cloud.secret)) await setApiKey(context);
+  const key = cloud ? await context.secrets.get(cloud.secret) : undefined;
 
+  const [models, usage] = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: `PyGuard: loading ${label} models` },
+    () => Promise.all([listModels(provider, key), provider === "openrouter" ? openrouterUsage(key) : undefined])
+  );
+  // Gemini's API reports neither prices nor usage
+  const note = provider === "gemini" ? "prices and usage: aistudio.google.com" : usage;
   let model: string | undefined;
-  const local = cloud ? [] : await ollamaModels();
-  if (local.length) {
-    model = await vscode.window.showQuickPick(local, { title: "PyGuard: Select Ollama Model", placeHolder: "Current: " + current });
-  } else {
+  if (models.length) {
+    const pick = await vscode.window.showQuickPick(
+      [{ label: TYPE_NAME, alwaysShow: true },
+        ...models.map((m) => ({ label: m.id, description: [m.id === current && "current", m.price].filter(Boolean).join(" · ") || undefined }))],
+      { title: `PyGuard: Select ${label} Model` + (note ? ` (${note})` : ""),
+        placeHolder: `Type to filter ${models.length} models` + (provider === "openrouter" ? "; type 'free' for free ones" : ""),
+        matchOnDescription: true }
+    );
+    if (!pick) return;
+    model = pick.label === TYPE_NAME ? undefined : pick.label;
+  }
+  if (model === undefined) {
     model = await vscode.window.showInputBox({
-      title: `PyGuard: ${cloud ? cloud.label : "Ollama"} Model`,
-      prompt: cloud ? "Model name" : "Ollama is not reachable or has no models; type a name ('ollama pull <model>' first)",
+      title: `PyGuard: ${label} Model`,
+      prompt: models.length ? "Model name"
+        : cloud ? `Could not load the ${label} model list; type a name` : "Ollama is not reachable or has no models; type a name ('ollama pull <model>' first)",
       value: current,
       ignoreFocusOut: true,
     });
@@ -132,7 +196,6 @@ export async function selectAiModel(context: vscode.ExtensionContext): Promise<v
   if (!model?.trim()) return;
   await cfg.update(setting, model.trim(), vscode.ConfigurationTarget.Global);
   await cfg.update("aiEnabled", true, vscode.ConfigurationTarget.Global);
-  if (cloud && !await context.secrets.get(cloud.secret)) await setApiKey(context);
 }
 
 export async function selectProvider(context: vscode.ExtensionContext): Promise<string | undefined> {
