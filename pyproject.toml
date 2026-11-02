@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyguard"
-version = "1.4.1"
+version = "1.4.2"
 description = "AST-based security vulnerability scanner for Python and other languages"
 readme = "README.md"
 license = "MIT"
