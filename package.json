@@ -2,7 +2,7 @@
   "name": "pyguard",
   "displayName": "PyGuard",
   "description": "AST-based security vulnerability scanner for Python and other languages",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "repository": {
     "type": "git",
     "url": "https://github.com/eenverylmz/PyGuard.git"
@@ -99,6 +99,7 @@
         },
         "pyguard.aiEnabled": {
           "type": "boolean",
+          "scope": "machine",
           "default": false,
           "description": "Enable AI-powered explanations for findings."
         },
@@ -124,6 +125,7 @@
         },
         "pyguard.ollamaModel": {
           "type": "string",
+          "scope": "machine",
           "default": "llama3.2",
           "description": "Ollama model name. Run 'ollama pull <model>' first."
         },
@@ -131,25 +133,29 @@
           "type": "string",
           "default": "http://localhost:11434",
           "scope": "machine",
-          "description": "Ollama server URL."
+          "description": "Ollama server URL. Code snippets are sent there; use https for a server on another machine."
         },
         "pyguard.geminiModel": {
           "type": "string",
+          "scope": "machine",
           "default": "models/gemini-2.5-flash-lite",
           "description": "Gemini model name (only used when provider is gemini)."
         },
         "pyguard.openrouterModel": {
           "type": "string",
+          "scope": "machine",
           "default": "openrouter/auto",
           "description": "OpenRouter model name (only used when provider is openrouter)."
         },
         "pyguard.openaiModel": {
           "type": "string",
+          "scope": "machine",
           "default": "gpt-5-mini",
           "description": "OpenAI model name (only used when provider is openai)."
         },
         "pyguard.anthropicModel": {
           "type": "string",
+          "scope": "machine",
           "default": "claude-opus-5-5",
           "description": "Anthropic model name (only used when provider is anthropic)."
         },

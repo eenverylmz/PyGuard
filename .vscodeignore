@@ -14,7 +14,9 @@ PyGuard/**
 .env.*
 .git/**
 .gitignore
-*.map
+**/*.map
+build/**
+*.egg-info/**
 tsconfig.json
 tests/**
 test_*.py

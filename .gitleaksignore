@@ -1,16 +1,14 @@
 # Reviewed: deliberate test fixtures and rule docs, not real credentials. .env stays reported.
-1b7b6c732b4e926da06db0139d6b347ed52a18ec:rules_bak_20260725/auto_rule_generator.py:generic-api-key:337
-1b7b6c732b4e926da06db0139d6b347ed52a18ec:samples/C_libraries/c_hardcoded_keys.c:generic-api-key:24
-1b7b6c732b4e926da06db0139d6b347ed52a18ec:samples/C_libraries/csharp_hardcoded_secrets.cs:generic-api-key:23
-953165de585db8ff36853e991125ae273afbbfef:samples/js_injection_test.js:stripe-access-token:11
-953165de585db8ff36853e991125ae273afbbfef:samples/test_all.py:stripe-access-token:12
-953165de585db8ff36853e991125ae273afbbfef:samples/test_pyguard.py:generic-api-key:11
-a30dd0f3b8dcd07b1d6562b4dd27573c45f1314d:rules/auto_rule_generator.py:generic-api-key:337
-cd0bea020a7399ac127daabd630cb8ac739fd247:README:md:generic-api-key:116
+19d6b56588efae319913a068294cb5576beba341:samples/C_libraries/c_hardcoded_keys.c:generic-api-key:24
+19d6b56588efae319913a068294cb5576beba341:samples/C_libraries/csharp_hardcoded_secrets.cs:generic-api-key:23
+f6912468790cfe3b10e783112b992a2fc007eb6c:samples/js_injection_test.js:stripe-access-token:11
+f6912468790cfe3b10e783112b992a2fc007eb6c:samples/test_all.py:stripe-access-token:12
+f6912468790cfe3b10e783112b992a2fc007eb6c:samples/test_pyguard.py:generic-api-key:11
+b3157f07e0be1d68080aea70b30315395e0d489d:rules/auto_rule_generator.py:generic-api-key:337
+472488da9059a10a88446fc4ef3ec0afff4b3384:README.md:generic-api-key:116
 rules/__pycache__/auto_rule_generator.cpython-313.pyc:generic-api-key:46
 rules/__pycache__/auto_rule_generator.cpython-314.pyc:generic-api-key:62
 rules/auto_rule_generator.py:generic-api-key:337
-rules_bak_20260725/auto_rule_generator.py:generic-api-key:337
 samples/C_libraries/c_hardcoded_keys.c:generic-api-key:24
 samples/C_libraries/csharp_hardcoded_secrets.cs:generic-api-key:23
 samples/js_injection_test.js:stripe-access-token:11
@@ -24,7 +22,7 @@ tests/test_c_cpp_rules.py:stripe-access-token:438
 tests/test_regressions.py:generic-api-key:290
 tests/test_regressions.py:generic-api-key:288
 # tests/test_ai_providers.py: fake AWS key test fixture for the redaction tests
-98eab9da5a49f74b13d8d93de3b3370e0ba912c8:tests/test_ai_providers.py:aws-access-token:390
+fb3e96107e90b27e5fd7a2b335c33c2a729f29b7:tests/test_ai_providers.py:aws-access-token:390
 tests/test_ai_providers.py:aws-access-token:390
 # demo/config.py: made-up AWS key for the LinkedIn demo
 demo/config.py:aws-access-token:9

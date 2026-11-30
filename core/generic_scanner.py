@@ -21,9 +21,16 @@ _URL_USERINFO_RE = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
 _LINE_END_RE = re.compile(r"\r\n?|\n")  # what rules count as lines; str.splitlines also breaks on \f
 
 TOKEN_PATTERNS = [
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bghp_[0-9A-Za-z]{30,}\b"),
-    re.compile(r"\bsk_(live|test)_[0-9a-zA-Z]{10,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bgh[pousr]_[0-9A-Za-z]{30,}\b"),
+    re.compile(r"\bgithub_pat_[0-9A-Za-z_]{20,}"),
+    re.compile(r"\bglpat-[0-9A-Za-z_\-]{20,}"),
+    re.compile(r"\b[sr]k_(live|test)_[0-9a-zA-Z]{10,}\b"),
+    re.compile(r"\bsk-(?:ant|proj|or|svcacct)-[0-9A-Za-z_\-]{16,}"),
+    re.compile(r"\bsk-[0-9A-Za-z]{32,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"),
+    re.compile(r"\bAQ\.[0-9A-Za-z_\-]{30,}"),
+    re.compile(r"\bxox[abeoprs]-[0-9A-Za-z\-]{10,}"),
     re.compile(r"\beyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}\b"),
 ]
 

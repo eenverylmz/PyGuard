@@ -11,7 +11,7 @@ PyGuard scans source code for security vulnerabilities without executing it. It 
 ## Features
 
 - **AST-based analysis** — structural code analysis, not text scanning
-- **49 rule modules** (23 Python, 26 tree-sitter) plus 2 pattern scanners and an OSV dependency check, covering OWASP Top 10 and CWEs
+- **51 rule modules** (23 Python, 28 tree-sitter) plus 2 pattern scanners and an OSV dependency check, covering OWASP Top 10 and CWEs
 - **CWE-driven auto-rule generator** — synthesize new rules from CWE definitions
 - **Modular rule engine** — add custom rules as standalone `.py` files
 - **Intra-function taint tracking** (Python) — a finding's confidence says whether the value is user input, unknown or constant
@@ -35,6 +35,17 @@ source venv/bin/activate
 pip install -r requirements.txt   # or: pip install .   (adds the pyguard command)
 ```
 
+With [uv](https://docs.astral.sh/uv/), from the cloned directory:
+
+```bash
+uv tool install ".[gemini,anthropic]"   # the pyguard command in its own environment; extras are optional
+uv run pyguard path/to/project/         # or run it without installing
+
+# or a venv with every dependency, also usable as pyguard.pythonPath in VS Code
+uv venv venv --python 3.12
+uv pip install --python venv -r requirements.txt
+```
+
 **VS Code Extension:** Search `PyGuard` in the Extensions panel or visit the [Marketplace](https://marketplace.visualstudio.com/items?itemName=eenverylmz.pyguard).
 
 ---
@@ -53,7 +64,7 @@ python cli.py path/to/your_file.py --json
 
 # HTML report (written to html/pyguard_report.html)
 # Terminal, --json and --html output mask secrets: hardcoded-secret lines become
-# <redacted secret>, token formats, URL credentials and named assignments are masked
+# <redacted secret>, token formats, URL credentials and values that look like secrets are masked
 python cli.py path/to/your_file.py --html
 
 # With AI explanations (uses provider from PYGUARD_AI_PROVIDER env var, default ollama)
@@ -101,7 +112,11 @@ An unknown key or invalid value is a tool error. Command-line `--severity` and `
 
 ## AI Backend
 
-PyGuard supports three AI backends for vulnerability explanations. Before any prompt, every code snippet is masked (known token formats, URL credentials, quoted values), and findings on a hardcoded-secret line are fully redacted. AI report files get the same text. Terminal, JSON and HTML output mask secrets the same way but keep unnamed literals such as `open("config.txt")`. The sidebar is local and shows the original code. SARIF has no code snippets.
+PyGuard supports five AI backends for vulnerability explanations. Before any prompt, code is masked: known token formats, private keys, `Bearer` values, URL credentials, `password=...` inside strings, and secret-looking values. Explanations also mask every quoted value without a space, and findings on a hardcoded-secret line are fully redacted; AI report files get the same text. Suggest fix sends the function around the finding (up to 60 lines) and, like terminal, JSON and HTML output, keeps other literals such as `open("config.txt")`.
+
+Masking is pattern-based and cannot catch everything: a passphrase with spaces, an unquoted value such as `PASSWORD=hunter2`, or (in Suggest fix and reports) an unnamed password without digits can pass. Use Ollama on your own machine for code that must not leave it. Scanned code can also try to steer the model, so review every suggested fix before applying it.
+
+ The sidebar is local and shows the original code. SARIF has no code snippets.
 
 ### Ollama (Local — Default)
 
@@ -158,7 +173,7 @@ Environment variables always work. A `.env` file is read only from the PyGuard i
 
 ---
 
-## Detected Vulnerability Classes (49 rule modules)
+## Detected Vulnerability Classes (51 rule modules)
 
 ### Python Rules (AST)
 
@@ -259,7 +274,7 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 | `pyguard.analyzeOnSave` | `true` | Auto-analyze on file save |
 | `pyguard.pythonPath` | `python3` | Python interpreter path |
 | `pyguard.aiEnabled` | `false` | Enable AI-powered explanations |
-| `pyguard.aiProvider` | `ollama` | AI backend: `ollama` (local), `gemini` or `openrouter` (cloud) |
+| `pyguard.aiProvider` | `ollama` | AI backend: `ollama` (local), `gemini`, `openrouter`, `openai` or `anthropic` (cloud) |
 | `pyguard.ollamaModel` | `llama3.2` | Ollama model name |
 | `pyguard.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
 | `pyguard.geminiModel` | `models/gemini-2.5-flash-lite` | Gemini model name |
@@ -268,7 +283,7 @@ Retired IDs: PYG002 and PYG008 merged into PYG020, PYG005 into PYG022, PYG024 in
 | `pyguard.anthropicModel` | `claude-opus-5-5` | Anthropic model name |
 | `pyguard.minConfidence` | `0` | Hide findings below this confidence |
 
-`pyguard.pythonPath`, `pyguard.ollamaUrl` and `pyguard.aiProvider` are machine-scoped: set them in user settings, a workspace cannot override them.
+`pyguard.pythonPath` and all AI settings (`aiEnabled`, `aiProvider`, `ollamaUrl` and the models) are machine-scoped: set them in user settings, a workspace cannot override them.
 
 ---
 
@@ -294,7 +309,7 @@ Python Engine
   core/generic_scanner.py → regex-based secret/injection scanning
   core/sarif.py, core/deps.py → SARIF report, OSV lookup
   engine/rule_engine.py   → node-type dispatch, ctx injection, rule running
-  rules/                  → 49 security rule modules (PYG001–PYG301)
+  rules/                  → 51 security rule modules (PYG001–PYG301)
   rules/auto_rule_generator.py → CWE-driven rule synthesis (23 CWEs)
   core/redact.py         → secret redaction for AI prompts and reports
   ai/client.py           → AI provider router, Gemini
@@ -374,7 +389,7 @@ Add new CWEs by editing the `CWE_DATABASE` dict in `rules/auto_rule_generator.py
 
 - Python 3.11+
 - VS Code 1.80+ (for extension)
-- Dependencies: `pip install -r requirements.txt`
+- Dependencies: `pip install -r requirements.txt` or `uv pip install -r requirements.txt`
 - Ollama (optional, for local AI): https://ollama.com
 - Gemini API key (optional, for cloud AI): https://aistudio.google.com/apikey
 - OpenRouter API key (optional, for cloud AI): https://openrouter.ai/keys
@@ -412,11 +427,11 @@ PyGuard/
 │   └── rule_engine.py      # Node-type dispatch, ctx injection
 ├── output/                 # HTML report
 │   └── html_reporter.py
-├── rules/                  # 49 security rules + auto-generator
+├── rules/                  # 51 security rules + auto-generator
 │   ├── unsafe_os_system.py
 │   ├── sql_injection.py
 │   ├── auto_rule_generator.py
-│   └── ... (47 more)
+│   └── ... (49 more)
 ├── samples/                # Deliberately vulnerable files for all languages
 ├── tests/                  # pytest suite: run `pytest tests`, never bare `pytest`
 ├── assets/                 # Extension icons
@@ -433,6 +448,20 @@ PyGuard/
 ---
 
 ## Changelog
+
+### v1.4.3 — 2026-11-30
+
+**Security:**
+- Suggest fix, AI explanations and reports mask more secrets: Google, Anthropic, OpenAI, GitHub, GitLab and Slack tokens, private keys, `Bearer` values, passwords in connection strings and URLs, and unnamed key-like literals
+- A long run of backslashes in scanned code no longer hangs `--ai` (regex backtracking)
+- AI settings are machine-scoped: a workspace can no longer turn AI on or choose the model. Set them in user settings
+- Scanned code is escaped in AI prompts and marked as untrusted
+- Terminal output drops escape sequences found in scanned code and file names
+- `PYGUARD_OLLAMA_URL` must be http or https
+
+**Changed:**
+- The new token formats are also reported as PYG900
+- README: installing with uv
 
 ### v1.4.2 — 2026-11-02
 

@@ -380,3 +380,11 @@ def test_report_and_fix_masking_keeps_non_secret_assignments(code, masked):
     from core.redact import REDACTED, _mask_secrets
     assert (REDACTED in _mask_secrets(code, mask_literals=False)) is masked
     assert REDACTED in _mask_secrets(code)  # AI explanations still mask every assigned value
+
+
+def test_terminal_output_drops_escape_sequences(capsys):
+    import cli
+    from core.result import Vulnerability
+    cli.print_findings([Vulnerability("R", "n", "high", "d", 1, "\x1b[2Jeval(x)\x9b‮\n\tok", file_path="a\x1b]0;b.py")], True)
+    out = capsys.readouterr().out
+    assert not set("\x1b\x9b‮") & set(out) and "eval(x)\n\tok" in out

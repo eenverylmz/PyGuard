@@ -1,5 +1,6 @@
 import argparse
 import fnmatch
+import re
 import sys
 import json
 import os
@@ -15,9 +16,13 @@ EXIT_FINDINGS = 1
 EXIT_TOOL_ERROR = 2
 
 
+def printable(text) -> str:
+    """Scanned code and file names are untrusted: drop terminal escapes and text-direction controls."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", str(text))
+
 def warn(message: str):
     """Status lines go to stderr so stdout stays parseable with --json."""
-    print(message, file=sys.stderr)
+    print(printable(message), file=sys.stderr)
 
 def print_findings(findings, complete: bool):
     if not findings:
@@ -29,10 +34,10 @@ def print_findings(findings, complete: bool):
     for v in findings:
         cwe = getattr(v, "cwe", None)
         cwe_str = f" [{cwe}]" if cwe else ""
-        print(f"[{v.severity.upper()}] {v.name}{cwe_str}")
-        print(f"  File : {getattr(v, 'file_path', '<memory>')}:{v.line}")
-        print(f"  Code : {v.code}")
-        print(f"  Info : {v.description}")
+        print(printable(f"[{v.severity.upper()}] {v.name}{cwe_str}"))
+        print(printable(f"  File : {getattr(v, 'file_path', '<memory>')}:{v.line}"))
+        print(printable(f"  Code : {v.code}"))
+        print(printable(f"  Info : {v.description}"))
         print("-" * 50)
 
     print(f"\n{len(findings)} finding(s) detected.\n")
